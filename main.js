@@ -45,8 +45,6 @@ const PDF_RERENDER_MIN_DELTA = 12;
 /* 投影只画当前一页，内存占用与页数无关，因此上限可以放宽；
    超过这条线基本是「整编本合集」这类超大文件，读进内存本身就有风险。 */
 const PDF_PROJECTION_MAX_BYTES = 120 * 1024 * 1024;
-/* 投影底部播放条的高度：展开时从可用高度里扣掉，页面重新排版，播放条不会盖住 PDF */
-const PROJ_PLAYBAR_H = 56;
 /* 某首诗歌所属的页码键：附录 → "S"；其余 → 编号除以 100 取整 */
 function pageKeyOf(h) {
   if (!h) return '0';
@@ -165,6 +163,21 @@ const UPDATE_BASE = 'https://raw.githubusercontent.com/' + UPDATE_REPO + '/' + U
 
 // ==================== 更新日志内容（供弹窗离线展示；缺失时回退到远端 CHANGELOG.md）====================
 const CHANGELOG_CONTENT = {
+  '2.9.1': `## [2.9.1] - 2026-12-07
+
+### 本次更新
+- **谱面铺满整个画面**：诗歌 PDF 不再为顶部按钮、底部信息条和播放条让位，永远是最大尺寸；翻页、换歌、控件淡出与唤出、开关播放条都不会让它变大变小。
+- **搜索收成一颗放大镜**：点放大镜（或按确定键）才展开输入框，选完诗歌 / 按 \`Esc\` / 控件淡出后自动收回，搜索词保留，再点原样弹回。长按放大镜仍是打开「诗歌选择」面板。
+- **顶栏始终只占一行**：搜索框展开时，位置够就与右侧按钮同排；不够就临时把按钮收起来、让输入框独占剩余宽度，绝不把按钮挤到第二行。
+- **手机横屏 / 矮窗口自动紧凑**：画面高度不足 600px 时顶栏收成一行小按钮，时钟字号自动压小，底部信息条和左右翻节按钮一起收小，浮层占得更少。
+
+### 修复
+- **只有轻点画面中间才显示 / 收起控件**：点左右两边的翻节按钮、上下滑动翻节、左右滑动换歌、鼠标滚轮翻页，都不再让控件冒出来（之前控件挂着时还会被这些操作反复续命，一直不淡出）。
+- **窗口模式下控件收起后鼠标不见了**：现在只在整屏投影里隐藏光标，窗口模式随时能看到鼠标。
+
+### 小提示
+- 控件没淡出的那几秒会压住画面顶部 / 底部一小块，轻点画面中间把控件收起来就能看全；3 秒无操作也会自动淡出。`,
+
   '2.9.0': `## [2.9.0] - 2026-11-23
 
 ### 本次更新
@@ -2516,6 +2529,7 @@ class HymnProjection {
     this.blankFullEl = null;
     this._pos = { x: 0, y: 0 };
     this._playbarOpen = false;
+    this._compactChrome = null;               // 矮窗口 / 手机横屏：顶栏底栏压成紧凑尺寸（true / false / null=未判定）
     this._seeking = false;
     this._lastPlaying = null;
     this._wheelAcc = 0;
@@ -2546,9 +2560,12 @@ class HymnProjection {
     this._onKeyUp = (e) => this.onKeyUp(e);
     this._onFocusIn = (e) => this.onProjFocusIn(e);
     this._onResize = () => {
+      this.applyChromeDensity();              // 转屏 / 改窗口大小：先定紧凑与否，再排版
       this.scheduleFit();
       // 工具条换行 / 时钟字号变化会改高度：通告区起点跟着重算，别压住搜索框
       try { this.applyNoticeLayout(); } catch (e) { /* ignore */ }
+      // 搜索条开着时窗口变窄：按钮组该不该让位要重新判
+      if (this._searchOpen) { try { this.fitProjSearchRow(); } catch (e) { /* ignore */ } }
       // 工具条换行 / 窗口尺寸变化会挪动搜索框：选择界面开着时跟着重新对齐
       if (this._panelKind === 'picker' && this.panelEl && this.panelEl.parentNode) this.alignPickerPanel();
     };
@@ -2637,7 +2654,41 @@ class HymnProjection {
 
     // 顶部搜索：输入编号 / 歌名 / 歌词即弹出候选，点一条直接换诗歌。
     // 有内容时，输入框内与候选框顶部都给出一键清空，投影中途不用退出去找歌。
+    // 搜索默认收起成一颗放大镜：顶部只留一行小按钮，横屏时不再用宽输入条压住谱面。
+    // 点图标（或短按确定键）才展开输入框；选完诗歌 / Esc / 自动淡出后自动收回去。
+    this._searchOpen = false;
     this.searchWrap = this.toolsEl.createDiv({ cls: 'hymns-proj-search-wrap' });
+    this.searchToggleBtn = this.searchWrap.createEl('button', {
+      cls: 'hymns-proj-btn hymns-proj-search-toggle',
+      attr: { type: 'button', 'aria-label': '搜索诗歌', title: '搜索诗歌（点一下展开；长按打开诗歌选择）' }
+    });
+    setIcon(this.searchToggleBtn, 'search');
+    this.searchToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      // 长按刚打开「诗歌选择」：紧跟的 click 不能再展开搜索框把它顶掉
+      if (this._pickerLongAt && (Date.now() - this._pickerLongAt) < 800) return;
+      this.openProjSearch();
+    });
+    // 长按放大镜 = 长按搜索框：打开「诗歌选择」界面（收起态下也有同一个入口）
+    let tgLpTimer = null, tgLpStart = null;
+    const cancelTgLp = () => { if (tgLpTimer) { clearTimeout(tgLpTimer); tgLpTimer = null; } };
+    this.searchToggleBtn.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      cancelTgLp();
+      tgLpStart = { x: e.clientX, y: e.clientY };
+      tgLpTimer = setTimeout(() => {
+        tgLpTimer = null;
+        if (this._closed) return;
+        this._pickerLongAt = Date.now();
+        this.toggleProjectionPanel('picker');
+      }, 550);
+    });
+    this.searchToggleBtn.addEventListener('pointerup', cancelTgLp);
+    this.searchToggleBtn.addEventListener('pointercancel', cancelTgLp);
+    this.searchToggleBtn.addEventListener('pointermove', (e) => {
+      if (tgLpTimer && tgLpStart &&
+          (Math.abs(e.clientX - tgLpStart.x) > 8 || Math.abs(e.clientY - tgLpStart.y) > 8)) cancelTgLp();
+    });
     this.searchEl = this.searchWrap.createEl('input', {
       cls: 'hymns-proj-search',
       attr: {
@@ -2697,6 +2748,9 @@ class HymnProjection {
     });
     this.suggestEl = this.searchWrap.createDiv({ cls: 'hymns-proj-suggest' });
     this.suggestEl.style.display = 'none';
+    // 收起态：图标可见、输入框与候选框隐藏（布局只剩一颗 40px 按钮）
+    this.searchEl.style.display = 'none';
+    this.searchToggleBtn.setAttribute('aria-expanded', 'false');
 
     // 七个按钮装进同一个容器：它们是一个整体，换行时一起走，
     // 不会像以前那样只剩关闭按钮单独掉到第二行。
@@ -2776,8 +2830,18 @@ class HymnProjection {
 
     this.bindSwipe();
     this.bindWheel();
-    el.addEventListener('pointermove', () => this.wake());
-    el.addEventListener('pointerdown', () => this.wake());
+    // 鼠标只在靠近顶部工具条时唤出控件（触屏移动不唤出，滑动翻页时工具条不会跟着弹出）；
+    // 按下工具条 / 底栏 / 播放条时才续命。左右翻节按钮不算：点它是在翻页，不该把整条工具条唤出来。
+    el.addEventListener('pointermove', (e) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      let top = 0;
+      try { top = el.getBoundingClientRect().top; } catch (err) { return; }
+      if (e.clientY - top <= 96) this.wake();
+    });
+    el.addEventListener('pointerdown', (e) => {
+      const t = e.target;
+      if (t && t.closest && t.closest('.hymns-proj-tools, .hymns-proj-bar, .hymns-proj-playbar')) this.keepAwake();
+    });
 
     // 整屏黑屏遮罩放最后一层：盖住工具条、通告、面板与信息条；仍留在投影层内部。
     this.blankFullEl = el.createDiv({ cls: 'hymns-proj-blank-full is-hidden' });
@@ -2785,6 +2849,8 @@ class HymnProjection {
     d.body.appendChild(el);
     // 安卓状态栏兜底必须在挂载后调用（要读宿主的 computed 变量）
     applyHymnsSafeAreaFallback(el, '--hymns-android-inset-top');
+    // 挂载后立刻定一次控件密度：手机横屏直接以紧凑顶栏开场，空白首页也不用等第一次适配
+    this.applyChromeDensity();
     d.addEventListener('keydown', this._onKeyDown, true);
     d.addEventListener('keyup', this._onKeyUp, true);
     d.addEventListener('focusin', this._onFocusIn, true);
@@ -2914,7 +2980,7 @@ class HymnProjection {
     if (!this.emptyEl && this.stageEl) {
       const box = this.stageEl.createDiv({ cls: 'hymns-proj-empty' });
       box.createDiv({ cls: 'hymns-proj-empty-title', text: '还没有投影内容' });
-      box.createDiv({ cls: 'hymns-proj-empty-sub', text: '在上方搜索框输入诗歌编号或歌名，选中的诗歌会自动投影' });
+      box.createDiv({ cls: 'hymns-proj-empty-sub', text: '点上方放大镜（或按确定键）搜索诗歌编号 / 歌名，选中的诗歌会自动投影' });
       box.createDiv({ cls: 'hymns-proj-empty-eg', text: '例如：1 · D1 · DB恩典 · 恩典 · 支持编号、选本前缀与歌名' });
       this.emptyEl = box;
     }
@@ -2926,15 +2992,31 @@ class HymnProjection {
     if (this.el) this.el.classList.remove('is-empty');
   }
 
+  /* 矮窗口 / 手机横屏（高度 ≤ 600px）：顶栏按钮、底栏一起压成紧凑尺寸。
+     谱面占满整个舞台、不为控件让位（遮挡靠 3 秒自动淡出 / 轻点画面中间收起解决），
+     这里压矮控件只是为了让那层浮层尽量小，同时图标更好点。 */
+  applyChromeDensity() {
+    const el = this.el;
+    if (!el || !el.classList) return;
+    const h = el.clientHeight || (this.win && this.win.innerHeight) || 0;
+    if (!(h > 0)) return;                     // 还没排版：等 resize / 下次适配再来
+    const compact = h <= 600;
+    if (compact === this._compactChrome) return;
+    this._compactChrome = compact;
+    el.classList.toggle('is-compact', compact);
+    this.refreshProjectionClock();            // 紧凑模式下时钟字号另有上限
+  }
+
   /* 页面适配：scale 取「宽比」与「高比」中较小的一个 ⇒ 整页一定装得下，
      多出来的方向自然留黑边（区域宽 → 左右黑边；区域高 → 上下黑边）。
-     播放条展开时从可用高度里扣掉它的高度，页面重新排版，绝不被盖住。 */
+     高度用整个舞台，不为顶部工具条 / 底栏 / 播放条让位：谱面始终是最大尺寸，
+     控件淡出、翻页、换歌、开关播放条都不会改变它的大小。 */
   fitViewport(page) {
+    this.applyChromeDensity();                // 先定紧凑尺寸（只影响浮层大小，不影响谱面）
     const stage = this.stageEl;
     const docEl = this.docEl.documentElement;
-    const availW = Math.max(1, stage.clientWidth || (docEl && docEl.clientWidth) || 1);
-    let availH = Math.max(1, stage.clientHeight || (docEl && docEl.clientHeight) || 1);
-    if (this._playbarOpen) availH = Math.max(1, availH - PROJ_PLAYBAR_H);
+    const availW = Math.max(1, (stage && stage.clientWidth) || (docEl && docEl.clientWidth) || 1);
+    const availH = Math.max(1, (stage && stage.clientHeight) || (docEl && docEl.clientHeight) || 1);
     const base = page.getViewport({ scale: 1 });
     const scale = Math.min(availW / base.width, availH / base.height);
     return page.getViewport({ scale: Math.max(0.05, scale) });
@@ -2986,8 +3068,7 @@ class HymnProjection {
     if (n < 1 || n > this.total) return;
     this.pageNo = n;
     this.updateChrome();
-    this.wake();
-    this.renderPage(n);
+    this.renderPage(n);       // 翻页不续命控件寿命：控件该淡出就按原计时淡出
   }
 
   gotoPage(n) {
@@ -2995,7 +3076,6 @@ class HymnProjection {
     if (t === this.pageNo) return;
     this.pageNo = t;
     this.updateChrome();
-    this.wake();
     this.renderPage(t);
   }
 
@@ -3146,7 +3226,7 @@ class HymnProjection {
     this.total = 1;
     this.updateChrome();
     this.showTip('正在打开投影…');
-    this.wake();
+    // 切歌（滑动 / ← → / 搜索结果点选）不续命控件寿命：工具条只在轻点谱面中间或点按钮时出现
     // 与侧边栏同步：只在该面板自身也处于预览时同步「当前查看的诗歌」。
     // 列表模式下不写 viewHymn，否则退出投影后会残留一首，按 P 时容易误判成「还在预览」；
     // 没预览时投影本就该显示空状态提示。最近打开则无论哪种模式都记上这一首。
@@ -3406,10 +3486,9 @@ class HymnProjection {
     this._projPickedUid = h.uid;                 // 再次点搜索框时标出这一首
     this.collapseProjSuggestions();              // 只收起，DOM 与滚动位置留着复现；搜索词也留着
     this.setHymn(h, i);                          // i<0 时不会误写侧边栏的 viewIndex
-    // 选完诗歌就把焦点交还投影层：否则焦点还在搜索框里，← → / 空格 / D / P 都会被
-    // 输入框吞掉，用户得先按 Esc 才能翻投影历史、换诗歌。搜索词与候选 DOM 都留着，
-    // 再点一次搜索框会原样弹回。
-    try { if (this.searchEl) this.searchEl.blur(); } catch (e) { /* ignore */ }
+    // 选完诗歌就把搜索条收回去（搜索词与候选 DOM 都留着，再点图标原样弹回），
+    // 并把焦点交还投影层：否则焦点还在搜索框里，← → / 空格 / D / P 都会被输入框吞掉。
+    this.closeProjSearch({ clear: false });
     try { if (this.el && this.el.focus) this.el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
     this.updateChrome();
     this.wake();
@@ -3439,13 +3518,52 @@ class HymnProjection {
       return;
     }
     this._idleTimer = setTimeout(() => {
-      if (!this._closed && this.el) this.el.classList.add('is-idle');
+      if (this._closed || !this.el) return;
+      // 淡出前先把展开的搜索条收回去：下次唤出时顶部只回一行小按钮，
+      // 不会一冒出来就是一条宽搜索框压着谱面。
+      if (this._searchOpen) this.closeProjSearch({ clear: false });
+      this.el.classList.add('is-idle');
     }, 3000);
+  }
+
+  /* 只有在控件已经显示时才续命：控件隐藏时点不到按钮，翻页 / 换歌 / 滚轮也都不该把
+     自动隐藏的工具条重新唤出。工具条 / 底栏 / 播放条上的按下算「正在操作控件」，用这里续命。 */
+  keepAwake() {
+    if (this._closed || !this.el) return;
+    if (!this.el.classList.contains('is-idle')) this.wake();
+  }
+
+  /* 轻点谱面只认「中间区域」才切换控件显隐：
+     左右两侧紧挨着上一节 / 下一节按钮，点它们是翻页或误触，不该把整条工具条唤出来。
+     用舞台宽高的比例判定（水平 30%–70%、垂直 15%–85%），窄屏 / 宽屏都落在中间，
+     永远碰不到左右两侧那两颗 64px 宽的翻节按钮。 */
+  isChromeTapSpot(x, y) {
+    const stage = this.stageEl;
+    if (!stage) return false;
+    let r;
+    try { r = stage.getBoundingClientRect(); } catch (e) { return false; }
+    if (!r || !(r.width > 0) || !(r.height > 0)) return false;
+    const px = (Number(x) - r.left) / r.width;
+    const py = (Number(y) - r.top) / r.height;
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return false;
+    return px >= 0.3 && px <= 0.7 && py >= 0.15 && py <= 0.85;
+  }
+
+  /* 轻点谱面中间：控件正显示就收起，已隐藏就唤出（搜索条 / 面板开着时不抢）。 */
+  toggleProjectionChrome() {
+    if (this._closed || !this.el) return;
+    if (this.isProjSearchOpen()) { this.closeProjSearch({ clear: false }); return; }
+    if (this.panelEl && this.panelEl.parentNode) return;
+    if (this.el.classList.contains('is-idle')) { this.wake(); return; }
+    clearTimeout(this._idleTimer);
+    this._idleTimer = null;
+    this.el.classList.add('is-idle');
   }
 
   /* ---- 拖拽手势：鼠标与触屏四向完全一致 ----
      右滑 / 右拖 = 上一首，左滑 / 左拖 = 下一首；下滑 / 下拖 = 上一节，上滑 / 上拖 = 下一节。
-     投影层本身 touch-action: none，竖滑不会被浏览器当成滚动 / 下拉刷新。 */
+     投影层本身 touch-action: none，竖滑不会被浏览器当成滚动 / 下拉刷新。
+     轻点只在中间区域切换控件显隐；翻页 / 切歌手势不唤出、也不续命工具条。 */
   bindSwipe() {
     let start = null;
     this.stageEl.addEventListener('pointerdown', (e) => {
@@ -3457,8 +3575,10 @@ class HymnProjection {
       if (!s || e.pointerId !== s.id) return;
       const dx = e.clientX - s.x, dy = e.clientY - s.y;
       const ax = Math.abs(dx), ay = Math.abs(dy);
-      if (Math.max(ax, ay) < 50) return;
-      this.wake();
+      if (Math.max(ax, ay) < 50) {
+        if (this.isChromeTapSpot(e.clientX, e.clientY)) this.toggleProjectionChrome();
+        return;
+      }
       if (ax > ay) this.switchHymn(dx < 0 ? -1 : 1);  // 右滑：上一首 / 左滑：下一首
       else this.step(dy > 0 ? -1 : 1);                // 下：上一节 / 上：下一节
     });
@@ -3483,7 +3603,6 @@ class HymnProjection {
     // 否则下面的 preventDefault 会把列表滚动整个吃掉，还会顺带误翻页。
     if (this.panelEl && this.panelEl.parentNode && e.target && this.panelEl.contains(e.target)) return;
     e.preventDefault();
-    this.wake();
     const now = Date.now();
     const d = e.deltaY || 0;
     // 触控板惯性会连发很多事件：累积到阈值才翻一页，且 260ms 内不重复翻
@@ -3496,10 +3615,83 @@ class HymnProjection {
     this.step(dir);
   }
 
+  /* ---- 搜索条的展开 / 收起 ----
+     收起态只占一颗放大镜，展开才显示输入框与候选；这样默认顶部只有一行小按钮，
+     横屏投影时不会用一整条宽搜索框压住谱面标题与第一行乐谱。 */
+  isProjSearchOpen() { return !!(this._searchOpen && this.searchEl); }
+
+  /* 搜索展开时整条顶栏必须保持一行（换行会把顶栏撑高、直接压到谱面）：
+     够宽就正常展开、右侧按钮原位不动；不够宽就临时把按钮组藏起来，
+     收起搜索 / 选完诗歌立刻还原。 */
+  fitProjSearchRow() {
+    const el = this.el, tools = this.toolsEl;
+    if (!el || !el.classList || !tools || !tools.getBoundingClientRect) return;
+    const width = tools.getBoundingClientRect().width || 0;
+    if (!(width > 0)) return;                 // 还没排版（或测试桩量不到）：不猜
+    const px = (e) => (e && e.getBoundingClientRect ? (e.getBoundingClientRect().width || 0) : 0);
+    const gap = this._compactChrome ? 4 : 8;
+    const clockOn = !!this.clockEl && !this.clockEl.classList.contains('is-hidden') &&
+      !(this.clockEl.style && this.clockEl.style.display === 'none');
+    const minSearch = this._compactChrome ? 170 : 220;
+    const actW = px(this.actionsEl);
+    const need = px(this.modeWrap) + (clockOn ? px(this.clockEl) : 0) + actW + minSearch + gap * 3;
+    el.classList.toggle('is-search-narrow', actW > 0 && need > width);
+  }
+
+  openProjSearch(opts) {
+    if (this._closed || !this.searchEl) return;
+    const o = opts || {};
+    this._searchOpen = true;
+    if (this.searchWrap) {
+      try { this.searchWrap.classList.add('is-open'); } catch (e) { /* ignore */ }
+    }
+    if (this.searchToggleBtn) {
+      this.searchToggleBtn.style.display = 'none';
+      try { this.searchToggleBtn.setAttribute('aria-expanded', 'true'); } catch (e) { /* ignore */ }
+    }
+    if (this.searchEl.style) this.searchEl.style.display = '';
+    // 顶栏不换行：先让搜索条占位，再按剩余宽度决定「按钮留着」还是「按钮让位」
+    try { this.el.classList.add('is-search-open'); } catch (e) { /* ignore */ }
+    this.fitProjSearchRow();
+    this.updateProjSearchClear();
+    if (o.focus !== false) {
+      try { this.searchEl.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+    }
+    this.wake();
+  }
+
+  /* o.clear = true 时顺带清空搜索词（用户主动收起）；自动淡出时不传，保留原词方便再点开 */
+  closeProjSearch(opts) {
+    if (!this.searchEl) return;
+    const o = opts || {};
+    this._searchOpen = false;
+    // 收起搜索：顶栏恢复默认换行规则，临时让位的按钮组立刻回来
+    try {
+      if (this.el && this.el.classList) {
+        this.el.classList.remove('is-search-open');
+        this.el.classList.remove('is-search-narrow');
+      }
+    } catch (e) { /* ignore */ }
+    if (this.searchWrap) {
+      try { this.searchWrap.classList.remove('is-open'); } catch (e) { /* ignore */ }
+    }
+    this.collapseProjSuggestions();
+    try { this.searchEl.blur(); } catch (e) { /* ignore */ }
+    if (this.searchEl.style) this.searchEl.style.display = 'none';
+    if (this.searchClearBtn) this.searchClearBtn.style.display = 'none';
+    if (this.searchToggleBtn) {
+      this.searchToggleBtn.style.display = '';
+      try { this.searchToggleBtn.setAttribute('aria-expanded', 'false'); } catch (e) { /* ignore */ }
+    }
+    if (o.clear) this.clearProjSearch();
+  }
+
   /* 确定键 / 清空按钮：把焦点交给投影顶部搜索框。
-     focus 事件会顺带弹回上一次候选；wake() 保证自动隐藏的工具栏重新显示。 */
+     focus 事件会顺带弹回上一次候选；wake() 保证自动隐藏的工具栏重新显示。
+     搜索条收起时先展开，再聚焦（display:none 的输入框聚焦不进去）。 */
   focusProjSearch() {
     if (this._closed || !this.searchEl) return;
+    if (!this._searchOpen && this.searchWrap) { this.openProjSearch(); return; }
     try { this.searchEl.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
     try { this.wake(); } catch (e) { /* ignore */ }
   }
@@ -4293,7 +4485,7 @@ class HymnProjection {
       if (k === 'Escape') {
         e.preventDefault(); e.stopPropagation();
         if ((this.searchEl.value || '').trim()) this.clearProjSearch();
-        else { this.hideProjSuggestions(); try { this.searchEl.blur(); } catch (err) { /* ignore */ } }
+        else this.closeProjSearch({ clear: false });   // 空搜索：第一次 Esc 先收起搜索条
         return;
       }
       if (k === 'Enter') {
@@ -4311,6 +4503,9 @@ class HymnProjection {
     }
     if (k === 'Escape') {
       e.preventDefault(); e.stopPropagation();
+      // 搜索条还开着（焦点可能刚落到投影按钮上）：第一次 Esc 先把它收回去，
+      // 第二次才退出整个投影——与面板 / 模式菜单的「先收浮层」顺序一致。
+      if (this.isProjSearchOpen()) { this.closeProjSearch({ clear: false }); return; }
       // 无论是否整屏，Esc 都直接退出整个投影（浏览器会顺带退出整屏）
       this.close();
       return;
@@ -4644,15 +4839,13 @@ class HymnProjection {
     this._playbarOpen = true;
     this.el.classList.add('has-playbar');
     if (this.playbarEl) this.playbarEl.style.display = '';
-    this.wake();
-    this.renderPage(this.pageNo);      // 让出底部空间后重新排版，页面不会被播放条盖住
+    this.wake();                       // 播放条只是浮层，谱面大小不变，不需要重新排版
   }
   closePlayBar() {
     if (!this._playbarOpen || !this.el) return;
     this._playbarOpen = false;
     this.el.classList.remove('has-playbar');
     if (this.playbarEl) this.playbarEl.style.display = 'none';
-    this.renderPage(this.pageNo);
   }
   syncPlayState() {
     const a = this._audioEl;
@@ -4697,7 +4890,10 @@ class HymnProjection {
       const s = (this.plugin && this.plugin.settings) || {};
       const enabled = s.projectionClockEnabled !== false;
       this.clockEl.classList.toggle('is-hidden', !enabled);
-      this.clockEl.style.fontSize = normalizeProjectionClockFontSize(s.projectionClockFontSize) + 'px';
+      // 矮窗口里时钟跟按钮同一行：40px 的大字会把整条工具条撑高、把谱面压小，
+      // 紧凑模式下封顶 22px（设置里填更大的字号到手机上也只按 22px 显示）
+      const want = normalizeProjectionClockFontSize(s.projectionClockFontSize);
+      this.clockEl.style.fontSize = (this._compactChrome ? Math.min(want, 22) : want) + 'px';
       if (!enabled) return;
       this.clockEl.textContent = formatProjectionClock(new Date(), !!s.projectionClockSeconds);
       this._clockTimer = setTimeout(tick, 1000);

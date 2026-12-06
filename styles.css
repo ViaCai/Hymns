@@ -753,8 +753,8 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
 
 
 /* ============ 窗口投影（窗口内可拖动 / 整屏全屏 / 单页） ============
-   页面用 JS 等比缩放（取宽/高较小的比例）铺进可用区域，另一边自然留黑边；
-   底部播放条展开时从可用高度里扣掉它的高度，页面重新排版，播放条不盖字。 */
+   页面用 JS 等比缩放（取宽/高较小的比例）铺满整个舞台，另一边自然留黑边；
+   顶部工具条、底栏、播放条都是浮在上面的控件层，不占谱面空间、也不改变谱面大小。 */
 .hymns-proj {
   position: fixed;
   inset: 0;
@@ -768,14 +768,19 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
   touch-action: none;
   will-change: transform;
 }
-.hymns-proj.is-idle { cursor: none; }
+/* 只在整屏投影里隐藏光标：窗口模式收起控件后还要能看见鼠标去点谱面 / 拖窗口 */
+.hymns-proj.is-idle.is-fullscreen { cursor: none; }
 .hymns-proj-stage {
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
   overflow: hidden;
   touch-action: none;   /* 上下滑要交给投影翻节，别被浏览器当成滚动 / 下拉刷新 */
 }
-.hymns-proj-stage canvas { display: block; background: #fff; }
+/* 谱面占满整个舞台：不为顶部工具条 / 底栏 / 播放条让位，翻页、换歌、控件显隐都不改变它的大小，
+   所以这里既不位移也不加过渡（不要动画）。工具条是浮层，靠自动淡出 / 轻点谱面收起避免遮挡。 */
+.hymns-proj-stage canvas {
+  display: block; background: #fff;
+}
 
 /* ===== 黑屏 =====
    内容黑屏只盖舞台，工具条 / 翻节按钮 / 底部信息条照常可见可点（与 Bible 经文区黑屏一致）；
@@ -880,15 +885,28 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
 }
 .hymns-proj.is-fullscreen .hymns-proj-tools { top: 8px; }
 
-/* 投影内搜索：输入框 + 清空按钮 + 候选浮层。
-   flex-basis = min-width = 170px：换行判断按「搜索框还能不能用」来算，
+/* 投影内搜索：默认收起成一颗放大镜（只有一个按钮宽），点开才占输入条宽度。
+   展开时：输入框 + 清空按钮 + 候选浮层；收起时这些全部 display:none（JS 控制）。
+   flex-basis = min-width = 170px 只在展开时生效：换行判断按「搜索框还能不能用」来算，
    所以 190px 的行不会硬换行，170px 都保不住时才整体换两行。
    max-width 限住宽度，margin-left:auto 把剩余空白全推到搜索框左侧，
    于是搜索框与右侧按钮组紧挨着（≤640px 窄屏在下面回退成靠左）。 */
 .hymns-proj .hymns-proj-search-wrap {
-  position: relative; flex: 1 1 170px; min-width: 170px; max-width: 420px;
+  position: relative;
+  flex: 0 0 auto; min-width: 0; max-width: none;
   margin-left: auto;
   display: flex; align-items: center;
+}
+.hymns-proj .hymns-proj-search-wrap.is-open {
+  flex: 1 1 170px; min-width: 170px; max-width: 420px;
+}
+/* 搜索展开时顶栏固定一行（JS 加 .is-search-open），绝不把右侧按钮挤到第二行：
+   放得下就与按钮同排；放不下时 JS 再加 .is-search-narrow，临时藏起按钮组，
+   输入框独占剩余宽度。收起 / 选完诗歌后两个类都会被摘掉。 */
+.hymns-proj.is-search-open .hymns-proj-tools { flex-wrap: nowrap; }
+.hymns-proj.is-search-open.is-search-narrow .hymns-proj-actions { display: none; }
+.hymns-proj.is-search-open.is-search-narrow .hymns-proj-search-wrap.is-open {
+  flex: 1 1 auto; min-width: 0; max-width: none;
 }
 /* 整排按钮：紧跟搜索框。不能再给一份 auto 空白，否则两份 auto 会平分剩余空间，
    搜索框和按钮之间又被拉开（换行后仍由窄屏规则靠右）。 */
@@ -1068,10 +1086,11 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
   .hymns-proj .hymns-proj-pb-title { max-width: 40%; }
   .hymns-proj button.hymns-proj-nav { width: 44px; height: 120px; background: rgba(255, 255, 255, .05); }
   .hymns-proj .hymns-proj-nav-label { font-size: 10px; letter-spacing: 0; }
-  /* 窄屏没有空白可留：搜索框回到模式按钮旁边，按钮组换行后靠右；
-     候选浮层也改回向右展开，免得左溢出。 */
-  .hymns-proj .hymns-proj-search-wrap { margin-left: 0; flex-basis: 150px; min-width: 150px; }
-  .hymns-proj .hymns-proj-actions { margin-left: auto; }
+  /* 窄屏：收起态放大镜跟按钮组一起靠右（不再单独飘在中间）；
+     展开时占用左侧宽度，按钮组整体换行靠右；候选浮层改回向右展开，免得左溢出。 */
+  .hymns-proj .hymns-proj-search-wrap { margin-left: auto; }
+  .hymns-proj .hymns-proj-search-wrap.is-open { margin-left: 0; flex-basis: 150px; min-width: 150px; }
+  .hymns-proj .hymns-proj-actions { margin-left: 0; }
   .hymns-proj .hymns-proj-suggest { left: 0; right: auto; width: min(360px, 90vw); max-height: min(340px, 52vh); }
 }
 
@@ -1084,8 +1103,35 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
   .hymns-proj input.hymns-proj-search { height: 34px; }
   /* 模式按钮与搜索框必须留在同一行：把两者压到最小，让整排操作按钮先换行 */
   .hymns-proj button.hymns-proj-mode-btn { height: 28px; padding: 0 8px; font-size: 12px; }
-  .hymns-proj .hymns-proj-search-wrap { flex-basis: 120px; min-width: 120px; }
+  .hymns-proj .hymns-proj-search-wrap.is-open { flex-basis: 120px; min-width: 120px; }
 }
+
+/* ============ 紧凑模式：矮窗口 / 手机横屏（JS 按投影高度 ≤ 600px 加 .is-compact） ============
+   谱面适配扣的是顶栏 + 底栏的「真实高度」，控件矮一截，谱面就大一截。
+   这里把顶栏压成一行 30px 小按钮（时钟字号由 JS 封顶 22px），底栏 44px → 30px，
+   左右翻节按钮也收小，免得盖住变大的谱面。 */
+.hymns-proj.is-compact .hymns-proj-tools { top: calc(4px + var(--hymns-safe-top)); gap: 4px; }
+/* 整屏投影那条 .is-fullscreen 规则写在后面、同样三个类，这里补一档更具体的，
+   免得紧凑模式下整屏投影又把顶栏推回 8px。 */
+.hymns-proj.is-compact.is-fullscreen .hymns-proj-tools { top: calc(4px + var(--hymns-safe-top)); }
+.hymns-proj.is-compact .hymns-proj-actions { gap: 4px; }
+.hymns-proj.is-compact button.hymns-proj-btn { flex-basis: 30px; width: 30px; height: 30px; }
+.hymns-proj.is-compact button.hymns-proj-btn svg { width: 17px; height: 17px; }
+.hymns-proj.is-compact button.hymns-proj-mode-btn { height: 24px; padding: 0 7px; font-size: 12px; border-radius: 5px; }
+.hymns-proj.is-compact button.hymns-proj-mode-btn::after { font-size: 9px; }
+.hymns-proj.is-compact .hymns-proj-clock { margin: 0 2px 0 4px; }
+.hymns-proj.is-compact input.hymns-proj-search { height: 30px; font-size: 12px; padding: 0 28px 0 10px; }
+.hymns-proj.is-compact .hymns-proj-search-wrap.is-open { flex-basis: 120px; min-width: 100px; max-width: 220px; }
+.hymns-proj.is-compact .hymns-proj-suggest { top: calc(100% + 4px); max-height: min(300px, 46vh); }
+.hymns-proj.is-compact .hymns-proj-bar {
+  height: 30px; gap: 8px; font-size: 12px;
+  padding-left: calc(10px + var(--hymns-safe-left));
+  padding-right: calc(10px + var(--hymns-safe-right));
+}
+.hymns-proj.is-compact .hymns-proj-playbar { height: 44px; }
+.hymns-proj.is-compact button.hymns-proj-nav { width: 48px; height: 72px; gap: 4px; }
+.hymns-proj.is-compact button.hymns-proj-nav svg { width: 22px; height: 22px; }
+.hymns-proj.is-compact .hymns-proj-nav-label { font-size: 10px; }
 
 
 /* ============ 移动端安全区：状态栏 / 灵动岛别压住投影顶部 ============
