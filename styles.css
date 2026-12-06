@@ -779,7 +779,9 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
 /* 谱面占满整个舞台：不为顶部工具条 / 底栏 / 播放条让位，翻页、换歌、控件显隐都不改变它的大小，
    所以这里既不位移也不加过渡（不要动画）。工具条是浮层，靠自动淡出 / 轻点谱面收起避免遮挡。 */
 .hymns-proj-stage canvas {
-  display: block; background: #fff;
+  /* 底色用黑：页面内容已经铺满整块画布，这里只当渲染失败时的兜底，
+     万一露出一点边缘也跟周围的黑色留边同色，不会闪出一条白线 */
+  display: block; background: #000;
 }
 
 /* ===== 黑屏 =====
@@ -1075,11 +1077,15 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
 .hymns-proj .hymns-proj-pb-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; opacity: .8; }
 .hymns-proj .hymns-proj-pb-page { flex: 0 0 auto; opacity: .6; font-variant-numeric: tabular-nums; }
 
-/* 无操作 3 秒后隐藏控件与信息条（播放条常驻，方便随时暂停/拖进度） */
+/* 无操作 3 秒后隐藏控件与信息条（播放条常驻，方便随时暂停/拖进度）。
+   左右翻节按钮单独处理：指针移到它们那一带（或轻点那里）时只让这两颗浮现（JS 加 .is-nav-hot），
+   不算「唤出整条工具条」，所以这里用 :not(.is-nav-hot) 排除掉。 */
 .hymns-proj.is-idle button.hymns-proj-btn,
-.hymns-proj.is-idle button.hymns-proj-nav,
 .hymns-proj.is-idle .hymns-proj-bar,
 .hymns-proj.is-idle .hymns-proj-tools { opacity: 0; pointer-events: none; }
+.hymns-proj.is-idle:not(.is-nav-hot) button.hymns-proj-nav { opacity: 0; pointer-events: none; }
+/* 翻节按钮浮现时要能看见鼠标：否则整屏投影里光标是隐藏的，找不到指针去点 */
+.hymns-proj.is-idle.is-nav-hot.is-fullscreen { cursor: auto; }
 
 @media (max-width: 640px) {
   .hymns-proj .hymns-proj-hint { display: none; }

@@ -174,9 +174,13 @@ const CHANGELOG_CONTENT = {
 ### 修复
 - **只有轻点画面中间才显示 / 收起控件**：点左右两边的翻节按钮、上下滑动翻节、左右滑动换歌、鼠标滚轮翻页，都不再让控件冒出来（之前控件挂着时还会被这些操作反复续命，一直不淡出）。
 - **窗口模式下控件收起后鼠标不见了**：现在只在整屏投影里隐藏光标，窗口模式随时能看到鼠标。
+- **手机上按「确定」没反应**：现在按下就展开搜索框，不用等松手；安卓外接键盘、蓝牙遥控器和翻页笔的确定键也都认了（以前只认标准回车）。
+- **手机上轻轻点一下确定键却弹出诗歌选择面板**：现在必须是真按住才会弹，点一下只会展开搜索框。
+- **打开过搜索框后谱面边上出现一条细白线**：已修正画布渲染，上下左右四个边都不会再露白线。
 
 ### 小提示
-- 控件没淡出的那几秒会压住画面顶部 / 底部一小块，轻点画面中间把控件收起来就能看全；3 秒无操作也会自动淡出。`,
+- 控件没淡出的那几秒会压住画面顶部 / 底部一小块，轻点画面中间把控件收起来就能看全；3 秒无操作也会自动淡出。
+- 手机上想打开「诗歌选择」面板：按住确定键不放，或者长按放大镜。`,
 
   '2.9.0': `## [2.9.0] - 2026-11-23
 
@@ -2270,6 +2274,38 @@ function isHymnsMobileEnv() {
   return false;
 }
 
+/* 「确定键」在移动端不一定按标准名上报：安卓硬件键盘 / 蓝牙遥控器 / 翻页笔
+   常常把 key 标成 Unidentified（或干脆只给 keyCode 13），个别机型还顺手带 isComposing。
+   统一在这里认成 Enter，否则按确定键整个没反应。只认 13，别的 keyCode 不乱猜。 */
+function isProjectionEnterKey(e) {
+  if (!e) return false;
+  const k = e.key;
+  if (k === 'Enter' || k === 'NumpadEnter') return true;
+  const kc = (typeof e.keyCode === 'number' && e.keyCode) ||
+    (typeof e.which === 'number' && e.which) || 0;
+  if (kc !== 13) return false;
+  return !k || k === 'Unidentified' || k === 'Process' || k === 'UnidentifiedKey';
+}
+
+/* 「用户真的在打字」才算输入框/可编辑区。
+   Obsidian 移动端把所有键盘输入先收进一个屏幕外、近乎零尺寸的隐藏输入框（m-input），
+   它常年是 document.activeElement；若只按 tagName 判，确定键就会被这颗看不见的
+   输入框永远让行 —— 投影里按确定键就没反应。这里追加「可见且有尺寸」的条件。 */
+function hasVisibleTextEntry(el) {
+  if (!el || !el.tagName) return false;
+  const tag = String(el.tagName).toUpperCase();
+  if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !el.isContentEditable) return false;
+  try {
+    if (typeof el.getBoundingClientRect !== 'function') return true;
+    const r = el.getBoundingClientRect();
+    if (!r) return true;
+    // 隐藏输入框通常 0×0 / 1×1，或被挪到屏幕外（left:-9999）
+    if ((r.width || 0) <= 8 || (r.height || 0) <= 8) return false;
+    if ((r.right || 0) <= 0 || (r.bottom || 0) <= 0) return false;
+    return true;
+  } catch (e) { return true; }
+}
+
 /* 安卓状态栏兜底：Obsidian 会把真实状态栏高度注入 --safe-area-inset-top，
    但部分 WebView / 老宿主既不给这个变量，env(safe-area-inset-top) 又恒为 0。
    CSS 已用 max() 优先读宿主变量；这里只在宿主确实没给时，往投影层写一个
@@ -2519,6 +2555,7 @@ class HymnProjection {
     this._token = 0;
     this._closed = false;
     this._idleTimer = null;
+    this._navHotTimer = null;                  // 指针停在左右翻节按钮那一带：单独浮现这两颗按钮的计时器
     this._resizeTimer = null;
     this._fullscreen = false;
     this._exitFsByToggle = false;             // 仅 ⛶ 按钮主动「整屏↔窗口」切换时为 true；ESC 等原生退出不置位
@@ -2554,6 +2591,7 @@ class HymnProjection {
     this._pickerLongAt = 0;                   // 长按搜索框打开诗歌选择界面的时间戳（用来吞掉随后的 click/focus）
     this._enterHoldTimer = null;              // 长按确定键（Enter）开诗歌选择界面的计时器
     this._enterLongFired = false;             // 确定键长按已经触发过，keyup 别再当作短按聚焦搜索
+    this._enterDownAt = 0;                    // 移动端确定键按下的时刻（长按只看「连发重复 keydown」+ 按住时长）
     this._startFs = !!startFs;                 // 若为 true，open() 末尾直接进入整屏（须由用户手势触发）
     this._resumePageNo = 0;                   // 跨插件切回时恢复的页码（load() 里用一次即清零）
     this._onKeyDown = (e) => this.handleKey(e);
@@ -2831,12 +2869,14 @@ class HymnProjection {
     this.bindSwipe();
     this.bindWheel();
     // 鼠标只在靠近顶部工具条时唤出控件（触屏移动不唤出，滑动翻页时工具条不会跟着弹出）；
-    // 按下工具条 / 底栏 / 播放条时才续命。左右翻节按钮不算：点它是在翻页，不该把整条工具条唤出来。
+    // 指针移到左右翻节按钮那一带时，只让这两颗按钮单独浮现（不唤出整条工具条）；
+    // 按下工具条 / 底栏 / 播放条时才续命。左右翻节按钮不算翻页以外的「唤醒」。
     el.addEventListener('pointermove', (e) => {
       if (e.pointerType && e.pointerType !== 'mouse') return;
       let top = 0;
       try { top = el.getBoundingClientRect().top; } catch (err) { return; }
-      if (e.clientY - top <= 96) this.wake();
+      if (e.clientY - top <= 96) { this.wake(); return; }
+      if (this.navHotAt(e.clientX, e.clientY)) this.showNavButtons();
     });
     el.addEventListener('pointerdown', (e) => {
       const t = e.target;
@@ -3031,16 +3071,30 @@ class HymnProjection {
       const vp = this.fitViewport(page);
       // 高清屏按 dpr 放大画布，保证投到大屏时字仍然锐利（上限 2，避免超大画布占显存）
       const dpr = Math.min((this.win.devicePixelRatio || 1), 2);
+      /* 画布尺寸一律取整数：CSS 像素取整排版，位图按 dpr 取整。
+         页面宽度×缩放几乎总带小数，以前用 floor 尺寸 + 原尺寸视口，页面边缘就会剩半像素；
+         pdf.js 渲染前先用白色铺底，手机上一转屏 / 键盘弹出重排后就会在上/下/左/右
+         随机露出一条细白线。现在：
+           ① 位图与 CSS 盒子都用整数；
+           ② 把页面按 sx / sy 精确铺满整块位图（偏差不到 1 设备像素，看不出来）；
+           ③ 再整体外扩 1 设备像素（transform 平移 -1），让页面内容连白色铺底一起溢出画布边缘，
+              任何半像素白边都被裁到画布外。 */
+      const cssW = Math.max(1, Math.round(vp.width));
+      const cssH = Math.max(1, Math.round(vp.height));
+      const devW = Math.max(1, Math.round(cssW * dpr));
+      const devH = Math.max(1, Math.round(cssH * dpr));
       const canvas = this.docEl.createElement('canvas');
-      canvas.width = Math.max(1, Math.floor(vp.width * dpr));
-      canvas.height = Math.max(1, Math.floor(vp.height * dpr));
-      canvas.style.width = Math.round(vp.width) + 'px';
-      canvas.style.height = Math.round(vp.height) + 'px';
+      canvas.width = devW;
+      canvas.height = devH;
+      canvas.style.width = cssW + 'px';
+      canvas.style.height = cssH + 'px';
       const ctx = canvas.getContext('2d', { alpha: false });
+      const sx = (devW + 2) / Math.max(1e-6, vp.width);
+      const sy = (devH + 2) / Math.max(1e-6, vp.height);
       await page.render({
         canvasContext: ctx,
         viewport: vp,
-        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
+        transform: [sx, 0, 0, sy, -1, -1],
       }).promise;
       try { page.cleanup(); } catch (e) { /* ignore */ }
       if (token !== this._token || this._closed) { this.releaseCanvas(canvas); return; }
@@ -3503,11 +3557,14 @@ class HymnProjection {
   wake() {
     if (this._closed || !this.el) return;
     this.el.classList.remove('is-idle');
+    this.hideNavButtons();                  // 整条工具条都出来了，翻节按钮本来就跟着在
     clearTimeout(this._idleTimer);
     // 正在输入、或候选框还开着时不自动淡出（否则候选框会跟着工具条一起消失）；
     // 选完诗歌 / 失焦后恢复 3 秒淡出，投屏时顶部不会一直挂着搜索框。
     const searching = this.searchEl && (this.docEl.activeElement === this.searchEl ||
-      (this.suggestEl && this.suggestEl.style.display !== 'none'));
+      (this.suggestEl && this.suggestEl.style.display !== 'none')) ||
+      // 移动端搜索条展开着就常驻：软键盘正在输入时若 3 秒自动收起，会把输入框连同键盘一起抽走
+      (!!this._searchOpen && isHymnsMobileEnv());
     // 历史 / 播放列表 / 诗歌选择面板开着时也常驻：否则工具条淡出后按钮没了，
     // 用户没法再点按钮收面板或换列表。
     const panelOpen = !!(this.panelEl && this.panelEl.parentNode);
@@ -3560,6 +3617,44 @@ class HymnProjection {
     this.el.classList.add('is-idle');
   }
 
+  /* ---- 左右翻节按钮：指针移到它们那一带、或轻点那里，只单独浮现这两颗 ----
+     控件整体藏着时，这两颗按钮原本跟着一起淡出，想翻节只能靠手势 / 键盘。
+     但它们的位置固定（左右两侧中段），可以按「按钮自身的矩形 + 一圈余量」判定：
+     命中就只让这两颗浮现，不去唤出整条工具条（整条工具条仍然只在轻点画面中间时出现）。 */
+  navHotAt(x, y) {
+    const btns = [this.prevBtn, this.nextBtn];
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i];
+      if (!b || !b.getBoundingClientRect) continue;
+      let r;
+      try { r = b.getBoundingClientRect(); } catch (e) { continue; }
+      // 只有一节时按钮是 display:none，量不到尺寸，自然不命中
+      if (!r || !(r.width > 0) || !(r.height > 0)) continue;
+      const pad = 18;                          // 手指 / 鼠标落在按钮旁边一点也算
+      if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) return true;
+    }
+    return false;
+  }
+
+  /* 只让翻节按钮浮现：工具条本来就显示时不用管（它们跟着一起在），
+     浮现后 3 秒没有新的命中就自动隐去，不改变 is-idle 状态、也不碰其它控件。 */
+  showNavButtons() {
+    if (this._closed || !this.el) return;
+    if (!this.el.classList.contains('is-idle')) return;
+    try { this.el.classList.add('is-nav-hot'); } catch (e) { /* ignore */ }
+    clearTimeout(this._navHotTimer);
+    this._navHotTimer = setTimeout(() => {
+      this._navHotTimer = null;
+      if (!this._closed && this.el) { try { this.el.classList.remove('is-nav-hot'); } catch (e) { /* ignore */ } }
+    }, 3000);
+  }
+
+  hideNavButtons() {
+    clearTimeout(this._navHotTimer);
+    this._navHotTimer = null;
+    if (this.el && this.el.classList) { try { this.el.classList.remove('is-nav-hot'); } catch (e) { /* ignore */ } }
+  }
+
   /* ---- 拖拽手势：鼠标与触屏四向完全一致 ----
      右滑 / 右拖 = 上一首，左滑 / 左拖 = 下一首；下滑 / 下拖 = 上一节，上滑 / 上拖 = 下一节。
      投影层本身 touch-action: none，竖滑不会被浏览器当成滚动 / 下拉刷新。
@@ -3576,6 +3671,9 @@ class HymnProjection {
       const dx = e.clientX - s.x, dy = e.clientY - s.y;
       const ax = Math.abs(dx), ay = Math.abs(dy);
       if (Math.max(ax, ay) < 50) {
+        // 轻点落在左右翻节按钮那一带：只让这两颗按钮浮现（再点一下才翻节），
+        // 不去切换整条工具条；落在画面中间才切换控件显隐。
+        if (this.navHotAt(e.clientX, e.clientY)) { this.showNavButtons(); return; }
         if (this.isChromeTapSpot(e.clientX, e.clientY)) this.toggleProjectionChrome();
         return;
       }
@@ -3696,30 +3794,44 @@ class HymnProjection {
     try { this.wake(); } catch (e) { /* ignore */ }
   }
 
+  /* 确定键「长按」兑现：打开「诗歌选择」界面。
+     先把已展开的搜索条（移动端按下即展开）收回去，再吞掉随后的 focus / click。 */
+  openPickerFromEnterHold() {
+    if (this._closed) return;
+    this._enterLongFired = true;
+    this._pickerLongAt = Date.now();           // 吞掉随后可能落在搜索框上的 focus / click
+    if (this._searchOpen) this.closeProjSearch({ clear: false });
+    try { if (this.searchEl) this.searchEl.blur(); } catch (e) { /* ignore */ }
+    this.collapseProjSuggestions();
+    this.toggleProjectionPanel('picker');
+  }
   /* 长按确定键（Enter）≈ 长按搜索框：打开「诗歌选择」界面。
      keydown 先启动计时；keyup 在计时未到时兑现「短按聚焦搜索框」的原行为。
-     不另加全局监听：keyup 与 keydown 一样挂在投影的 document 捕获阶段。 */
+     不另加全局监听：keyup 与 keydown 一样挂在投影的 document 捕获阶段。
+     ⚠️ 仅桌面端走这条路；移动端不用计时器（见 handleKey 里的说明）。 */
   armEnterHold() {
     if (this._closed || this._enterHoldTimer) return;
     this._enterLongFired = false;
     this._enterHoldTimer = setTimeout(() => {
       this._enterHoldTimer = null;
-      if (this._closed) return;
-      this._enterLongFired = true;
-      this._pickerLongAt = Date.now();           // 吞掉随后可能落在搜索框上的 focus / click
-      try { if (this.searchEl) this.searchEl.blur(); } catch (e) { /* ignore */ }
-      this.collapseProjSuggestions();
-      this.toggleProjectionPanel('picker');
+      this.openPickerFromEnterHold();
     }, 550);
   }
   onKeyUp(e) {
     if (!e || this._closed) return;
-    if (e.key === 'h' || e.key === 'H') { this.finishBlankKeyPress(); return; }
-    if (e.key !== 'Enter') return;
+    // keyup 也要认 keyCode 13：部分遥控器 keydown 报 Unidentified、keyup 也一样
+    const k = isProjectionEnterKey(e) ? 'Enter' : e.key;
+    if (k === 'h' || k === 'H') { this.finishBlankKeyPress(); return; }
+    if (k !== 'Enter') return;
+    const wasEnterDown = this._enterDownAt > 0;   // 移动端：按下时只展开、没抢焦点
+    this._enterDownAt = 0;                        // 松手：移动端长按判定归零
     if (this._enterHoldTimer) {
       clearTimeout(this._enterHoldTimer);
       this._enterHoldTimer = null;
       if (!this._enterLongFired) this.focusProjSearch();   // 短按：原来的聚焦搜索框
+    } else if (wasEnterDown && !this._enterLongFired && isHymnsMobileEnv()) {
+      // 移动端短按松手：这时候才把焦点交给搜索框（按下先展开，避免长按被输入框吞掉）
+      this.focusProjSearch();
     }
     this._enterLongFired = false;
   }
@@ -4378,9 +4490,21 @@ class HymnProjection {
   }
 
   handleKey(e) {
-    if (this._closed || e.isComposing) return;
+    if (this._closed) return;
+    // 确定键先规范化：移动端遥控器 / 安卓键盘常给 Unidentified 或只给 keyCode 13
+    const enterKey = isProjectionEnterKey(e);
+    // 输入法合成态一律让行（别抢中文选词的 Enter）；但移动端把确定键标成 isComposing
+    // 的机型要例外，否则按确定键完全没反应。这一例外只在不处于「真在打字」时生效。
+    if (e.isComposing) {
+      const tgt = e.target;
+      const typing = !!(tgt && this.searchWrap && typeof this.searchWrap.contains === 'function' &&
+        this.searchWrap.contains(tgt)) ||
+        hasVisibleTextEntry(tgt) ||
+        hasVisibleTextEntry(this.docEl && this.docEl.activeElement);
+      if (!enterKey || typing) return;
+    }
     if (e._hymnsHandled) return;                 // 同一按键若已被视图层（P/[ ]）处理过，这里不再重复处理
-    const k = e.key;
+    const k = enterKey ? 'Enter' : e.key;
     // 通告管理 / 投影设置面板打开时其余快捷键一律让行，别抢编辑框的 Enter 换行。
     if (this._noticePanelsOpen || this._settingsPanel) {
       if (k === 'Escape') {
@@ -4519,11 +4643,36 @@ class HymnProjection {
       const ae = this.docEl && this.docEl.activeElement;
       const tag = ae && ae.tagName ? String(ae.tagName).toUpperCase() : '';
       const ownBtn = tag === 'BUTTON' && !!this.el && !!ae && this.el.contains(ae);
+      // 页面输入框 / 编辑器让行；但 Obsidian 移动端那颗屏幕外的隐藏输入框不算
+      // （它常年是 activeElement，按 tagName 判会让确定键永远没反应）
       const interactive = tag === 'BUTTON' || tag === 'SELECT' || tag === 'A' ||
-        tag === 'INPUT' || tag === 'TEXTAREA' || !!(ae && ae.isContentEditable);
+        hasVisibleTextEntry(ae);
       if (!interactive || ownBtn) {
         e.preventDefault(); e.stopPropagation();
         if (ownBtn) { try { ae.blur(); } catch (err) { /* ignore */ } }
+        // 移动端：
+        //  - 遥控器 / 安卓键盘有时只发 keydown 不发 keyup ⇒ 短按展开搜索框不能等 keyup，按下就展开；
+        //  - 长按判定绝不能用 550ms 计时器：keyup 漏发时，轻轻点一下也会在 550ms 后弹出诗歌选择界面。
+        //    改成看「系统按住后连发的重复 keydown」（e.repeat）且按住已 ≥700ms，点一下物理上不会产生
+        //    重复 keydown，所以不会再误弹；真长按仍能开界面。触屏还可以长按放大镜，两条路都在。
+        //  - 按下时只展开、不抢焦点：焦点一旦落进搜索框，后面按住产生的重复 keydown 就会被
+        //    「正在打字」让行、或被候选框当成确认，长按就再也判不出来。松手（keyup）才聚焦。
+        if (isHymnsMobileEnv()) {
+          const now = Date.now();
+          if (!e.repeat) {
+            this._enterDownAt = now;
+            this._enterLongFired = false;
+            if (!this.isProjSearchOpen()) {
+              try { this.openProjSearch({ focus: false }); } catch (err) { /* ignore */ }
+            } else {
+              try { this.wake(); } catch (err) { /* ignore */ }
+            }
+          } else if (!this._enterLongFired && this._enterDownAt &&
+                     now - this._enterDownAt >= 700) {
+            this.openPickerFromEnterHold();
+          }
+          return;
+        }
         this.armEnterHold();
         return;
       }
