@@ -163,6 +163,16 @@ const UPDATE_BASE = 'https://raw.githubusercontent.com/' + UPDATE_REPO + '/' + U
 
 // ==================== 更新日志内容（供弹窗离线展示；缺失时回退到远端 CHANGELOG.md）====================
 const CHANGELOG_CONTENT = {
+  '2.10.0': `## [2.10.0] - 2026-12-15
+
+### 本次更新
+- **在笔记里直接插入诗歌**：在笔记正文输入 \`：：关键词：：\`（如 \`：：d340：：\`、\`：：恩典：：\`、\`：：d恩典：：\`）并补全收尾冒号，就会弹出诗歌选择窗，选好后一键插入 PDF 链接、PDF 嵌入、MP3 链接、MP3 嵌入或歌词。全角 \`：：\` 与半角 \`::\` 都能用，代码块和 frontmatter 里不会触发。
+- **只写诗歌本字母也能按编号翻页**：输入 \`：：d：：\` 或 \`：：b：：\` 时，每页按诗歌编号每 100 首分组（\`d001–d099\`、\`d100–d199\`……），和纸质诗歌本的页码一致；附录诗歌排在最后一页。
+- **弹窗全程键盘操作**：\`↑\` \`↓\` 选诗歌，\`空格\` 勾选，\`Tab\` 在「全选 / 投影 / 取消 / 确认」按钮间切换，\`←\` \`→\` 翻页（焦点自动回到新一页第一首），\`Esc\` 关闭。\`回车\` 插入 PDF 链接、\`Ctrl/⌘+回车\` 嵌入 PDF、\`Shift+回车\` 插入 MP3 链接、\`Alt+回车\` 嵌入 MP3、\`Ctrl/⌘+Alt+回车\` 写入歌词。
+- **投影与确认菜单**：焦点在「投影」按钮时可选「窗口投影 / 全屏投影」，按你勾选的先后顺序投影，投影中按 \`←\` \`→\` 按这个顺序切歌；退出投影后笔记里的 \`：：关键词：：\` 标记保留，光标回到标记后面。「确认」菜单提供「插入PDF / 嵌入PDF / 插入MP3 / 嵌入MP3 / 复制歌词」，用 \`↑\` \`↓\` 移动、\`空格\` 选中。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
   '2.9.1': `## [2.9.1] - 2026-12-07
 
 ### 本次更新
@@ -862,6 +872,102 @@ function lyricsSnippet(lyrics, keywords) {
   return win
     .map((w) => (w.start > 0 ? '…' : '') + lyrics.slice(w.start, w.end) + (w.end < lyrics.length ? '…' : ''))
     .join(' … ');
+}
+
+
+/* ===== 笔记区「：：关键词：：」快速插入诗歌 =====
+   从光标所在行、光标之前的文本识别成对冒号的标记（全角「：：」、半角「::」均可混用，
+   如「：：d340：：」「::恩典::」）。查询正文不含冒号与换行，长度上限 120 字。
+   返回 { query, fromCh, toCh }：fromCh/toCh 是标记在行内的起止字符位置（半开区间）。 */
+function extractHymnQuickInsertMarker(lineText, cursorCh) {
+  const full = String(lineText == null ? '' : lineText);
+  const pos = Math.max(0, Math.min(full.length, Number(cursorCh) || 0));
+  const before = full.slice(0, pos);
+  const m = before.match(/([：:]{2})([^：:\n]{1,120}?)[：:]{2}\s*$/);
+  if (m) {
+    const query = m[2].trim();
+    if (!query) return null;
+    const markerLen = m[0].replace(/\s*$/, '').length;
+    const fromCh = (typeof m.index === 'number') ? m.index : (pos - m[0].length);
+    return { query, fromCh, toCh: fromCh + markerLen };
+  }
+  // 光标停在收尾冒号里面或前面（输入法 / 自动配对把最后一个冒号补在光标之后，
+  // 或 editor-change 触发瞬间光标位置滞后）：在整行里找落点在光标跟前的完整标记。
+  const re = /([：:]{2})([^：:\n]{1,120}?)([：:]{2})/g;
+  let mm;
+  while ((mm = re.exec(full)) !== null) {
+    const start = mm.index, end = start + mm[0].length;
+    if (pos < end - 2 || pos > end) continue;
+    const query = mm[2].trim();
+    if (query) return { query, fromCh: start, toCh: end };
+  }
+  return null;
+}
+
+// 光标是否位于 frontmatter / 代码块内——这些位置不该触发诗歌插入。
+function hymnQuickInsertInNonProse(lines, line) {
+  const arr = Array.isArray(lines) ? lines : [];
+  if (arr.length && /^\s*---\s*$/.test(arr[0])) {
+    let end = -1;
+    for (let i = 1; i < arr.length; i++) {
+      if (/^\s*---\s*$/.test(arr[i])) { end = i; break; }
+    }
+    if (end === -1 ? line >= 1 : line <= end) return true;
+  }
+  let fences = 0;
+  for (let i = 0; i < line; i++) {
+    if (/^\s*(```|~~~)/.test(arr[i] || '')) fences++;
+  }
+  return fences % 2 === 1;
+}
+
+// 与侧边栏搜索同一套匹配规则：编号 / 版本 / 歌名 / 分类名 / 歌词正文。
+function hymnMatchesKeywords(plugin, h, keywords) {
+  const meta = (h.code + ' ' + (h.variant || '') + ' ' + (h.title || '') + ' ' + catInfo(h.letter).name).toLowerCase();
+  const lyrics = ((plugin && plugin.getLyrics ? plugin.getLyrics(h.uid) : '') || '').toLowerCase();
+  return keywords.every((kw) => {
+    const k = kw.toLowerCase();
+    return meta.includes(k) || lyrics.includes(k);
+  });
+}
+
+// 快速插入检索：支持与侧边栏一致的范围前缀（d340 / 恩典 / d恩典 / DB 恩典）。
+// 返回 { list, keywords }：list 是命中的诗歌（沿用全库排序），keywords 供弹窗高亮。
+function searchHymnsForQuickInsert(plugin, rawQuery) {
+  const raw = String(rawQuery == null ? '' : rawQuery).trim();
+  const scope = parseScope(raw);
+  const q = scope ? scope.rest : raw;
+  const keywords = scope ? scope.keywords : q.split(/\s+/).filter(Boolean);
+  let list = Array.isArray(plugin && plugin.hymns) ? plugin.hymns : [];
+  if (scope && !scope.all) list = list.filter((h) => inScope(h, scope));
+  if (keywords.length) list = list.filter((h) => hymnMatchesKeywords(plugin, h, keywords));
+  else list = list.slice();
+  return { list: list.slice(), keywords };
+}
+
+// 把选中的诗歌格式化为插入文本：
+//   pdfLink  插入 PDF 链接 [[D340.pdf]]
+//   pdfEmbed 嵌入 PDF ![[D340.pdf]]
+//   mp3Link  插入 MP3 链接 [[...mp3]]
+//   mp3Embed 嵌入 MP3 ![[...mp3]]
+//   lyrics   输入歌词（与「复制歌词」同格式，含编号歌名与分节）
+function hymnQuickInsertFormat(plugin, hymns, mode) {
+  const list = Array.isArray(hymns) ? hymns : [];
+  if (mode === 'pdfLink') return list.filter(h => h.pdfPath).map(h => '[[' + linkBase(h.pdfPath) + ']]').join('\n');
+  if (mode === 'pdfEmbed') return list.filter(h => h.pdfPath).map(h => '![[' + embedBase(h.pdfPath) + ']]').join('\n');
+  if (mode === 'mp3Link') return list.filter(h => h.mp3Path).map(h => '[[' + linkBase(h.mp3Path) + ']]').join('\n');
+  if (mode === 'mp3Embed') return list.filter(h => h.mp3Path).map(h => '![[' + embedBase(h.mp3Path) + ']]').join('\n');
+  if (mode === 'lyrics') {
+    const blocks = [];
+    for (const h of list) {
+      const entry = plugin && plugin.lyrics ? plugin.lyrics[h.uid] : null;
+      if (!entry) continue;
+      if (!(entry.lyrics || (Array.isArray(entry.sections) && entry.sections.length))) continue;
+      blocks.push(formatLyrics(entry, h));
+    }
+    return blocks.join('\n\n');
+  }
+  return '';
 }
 
 async function copyText(text) {
@@ -2142,6 +2248,798 @@ class LyricsModal extends Modal {
     bar.createSpan({ cls: 'hymns-note', text: '可直接用鼠标选取任意文字复制' });
   }
   onClose() { this.contentEl.empty(); }
+}
+
+
+/* ============ 笔记区快速插入诗歌弹窗（：：查询：：） ============
+   键盘约定与圣经快速插入弹窗一致：
+   · 空格 = 选中 / 取消当前焦点处（按钮上则按按钮；菜单里则选中当前选项）
+   · Tab / Shift+Tab 在「全选 / 投影 / 取消 / 确认」按钮间移动焦点
+   · ← → 上一页 / 下一页（PageUp / PageDown 同样翻页），翻页后焦点回到该页第一首
+   · ↑ ↓ 在诗歌行间移动焦点；「：：d：：」「：：b：：」按每 100 首（d001–d099、d100–d199…）分页
+   · 「投影」弹出选项：窗口投影 / 全屏投影（↑ ↓ 移动，空格选中）
+   · 「确认」弹出选项：插入PDF / 嵌入PDF / 插入MP3 / 嵌入MP3 / 复制歌词（↑ ↓ 移动，空格选中）
+   · 回车 / 确定键：插入 PDF 链接；Ctrl(⌘)+回车：嵌入 PDF；
+     Shift+回车：插入 MP3 链接；Alt+回车：嵌入 MP3；Ctrl(⌘)+Alt+回车：输入歌词
+   · 投影按「选中的先后顺序」切歌；退出投影保留「：：查询：：」，焦点回到标记后面 */
+class HymnQuickInsertModal extends Modal {
+  constructor(app, plugin, query, results, editor, range, onDone, opts) {
+    super(app);
+    this.plugin = plugin;
+    this.query = query;
+    this.results = Array.isArray(results) ? results : [];
+    this.editor = editor;
+    this.range = range;
+    this.onDone = typeof onDone === 'function' ? onDone : null;
+    const kw = opts && Array.isArray(opts.keywords) ? opts.keywords : [];
+    this.keywords = kw.filter(k => k && String(k).trim());
+    this.page = 0;
+    this.pageSize = 50;
+    this.selected = new Set();
+    this._lastRowIdx = -1;
+    this._rowChecks = [];
+    // 「：：d：：」「：：b：：」这类只写一本诗歌字母的检索：按诗歌编号每 100 首一页
+    // （D001–D099、D100–D199…，与印刷诗歌本页码一致）；附录排在最后。
+    this._bucketPages = null;
+    try {
+      const raw = String(query == null ? '' : query).trim();
+      if (/^[A-Za-z]$/.test(raw) && typeof parseScope === 'function') {
+        const sc = parseScope(raw);
+        const letter = (sc && sc.letters) ? String(sc.letters).toUpperCase() : '';
+        if (sc && sc.letters && sc.letters.length === 1 && !sc.rest &&
+            KNOWN_LETTERS.has(letter)) {
+          const map = new Map();
+          for (const h of this.results) {
+            const n = Number(h && h.num);
+            const b = (h && h.appendix) ? 9999 : (isFinite(n) ? Math.floor(n / 100) : 0);
+            if (!map.has(b)) map.set(b, []);
+            map.get(b).push(h);
+          }
+          if (map.size) {
+            const keys = Array.from(map.keys()).sort((a, b) => a - b);
+            this._bucketPages = keys.map((k) => map.get(k).slice().sort((a, b) => {
+              const na = Number(a && a.num) || 0, nb = Number(b && b.num) || 0;
+              if (na !== nb) return na - nb;
+              return String((a && a.code) || '').localeCompare(String((b && b.code) || ''));
+            }));
+          }
+        }
+      }
+    } catch (e) { this._bucketPages = null; }
+  }
+
+  pageCount() {
+    if (Array.isArray(this._bucketPages)) return Math.max(1, this._bucketPages.length);
+    return Math.max(1, Math.ceil(this.results.length / this.pageSize));
+  }
+
+  pageHymns(page) {
+    if (Array.isArray(this._bucketPages)) return this._bucketPages[page] || [];
+    const start = page * this.pageSize;
+    return this.results.slice(start, start + this.pageSize);
+  }
+
+  itemKey(h) {
+    return h ? String(h.uid || h.pdfPath || h.code || '') : '';
+  }
+
+  pickedHymns() {
+    return this.results.filter(h => this.selected.has(this.itemKey(h)));
+  }
+
+  // 按勾选的先后顺序返回选中的诗歌（投影切歌按这个顺序走）
+  pickedHymnsInSelectionOrder() {
+    const map = new Map();
+    for (const h of this.results) map.set(this.itemKey(h), h);
+    const out = [];
+    for (const key of this.selected) {
+      const h = map.get(key);
+      if (h) out.push(h);
+    }
+    return out;
+  }
+
+  /* ---- 弹窗内的小菜单（投影 / 确认）：↑ ↓ 移动，空格 / 回车选中，Esc 返回 ---- */
+  toggleSubmenu(kind, anchorBtn) {
+    if (this._menu && this._menu.kind === kind) { this.closeSubmenu(); return; }
+    this.openSubmenu(kind, anchorBtn);
+  }
+
+  submenuItems(kind) {
+    if (kind === 'project') {
+      return [
+        { label: '窗口投影', action: () => this.project('window') },
+        { label: '全屏投影', action: () => this.project('fullscreen') }
+      ];
+    }
+    if (kind === 'confirm') {
+      return [
+        { label: '插入PDF', action: () => this.insert('pdfLink') },
+        { label: '嵌入PDF', action: () => this.insert('pdfEmbed') },
+        { label: '插入MP3', action: () => this.insert('mp3Link') },
+        { label: '嵌入MP3', action: () => this.insert('mp3Embed') },
+        { label: '复制歌词', action: () => this.insert('lyrics') }
+      ];
+    }
+    return [];
+  }
+
+  openSubmenu(kind, anchorBtn) {
+    this.closeSubmenu();
+    const items = this.submenuItems(kind);
+    if (!items.length) return;
+    try {
+      const parent = this.contentEl;
+      if (!parent || typeof parent.createDiv !== 'function') return;
+      const doc0 = parent.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      const body = (doc0 && doc0.body && typeof doc0.body.createDiv === 'function') ? doc0.body : null;
+      // 菜单挂到 body 上并用 fixed 定位，避免弹窗内容区裁剪（选项被遮住）
+      const host = body || parent;
+      const menuEl = host.createDiv({ cls: 'hymns-qi-menu' });
+      if (typeof menuEl.setAttribute === 'function') menuEl.setAttribute('role', 'menu');
+      for (let i = 0; i < items.length; i++) {
+        const row = menuEl.createDiv({ cls: 'hymns-qi-menu-item', text: items[i].label });
+        if (typeof row.setAttribute === 'function') row.setAttribute('role', 'menuitem');
+        try {
+          row.addEventListener('mouseenter', () => {
+            if (!this._menu || this._menu.el !== menuEl) return;
+            this._menu.index = i;
+            this.updateSubmenuHighlight();
+          });
+          row.addEventListener('mousedown', (ev) => { try { ev.preventDefault(); } catch (e) { /* 忽略 */ } });
+          row.addEventListener('click', (ev) => {
+            try { ev.preventDefault(); ev.stopPropagation(); } catch (e) { /* 忽略 */ }
+            this.chooseSubmenuItem(i);
+          });
+        } catch (e) { /* 忽略 */ }
+      }
+      this._menu = { kind, items, index: 0, el: menuEl, anchor: anchorBtn || null };
+      // 贴着按钮弹出：下方放不下就翻到按钮上方（body + fixed 用视口坐标；退回 contentEl 时用相对坐标）
+      try {
+        const btn = anchorBtn;
+        if (btn && typeof btn.getBoundingClientRect === 'function' &&
+            typeof menuEl.getBoundingClientRect === 'function') {
+          const br = btn.getBoundingClientRect();
+          const mr = menuEl.getBoundingClientRect();
+          const win = (doc0 && doc0.defaultView) || (typeof window !== 'undefined' ? window : null);
+          const vw = (win && win.innerWidth) || (doc0 && doc0.documentElement && doc0.documentElement.clientWidth) || 0;
+          const vh = (win && win.innerHeight) || (doc0 && doc0.documentElement && doc0.documentElement.clientHeight) || 0;
+          if (body) {
+            let left = br.left;
+            if (vw && left + mr.width > vw - 8) left = vw - mr.width - 8;
+            if (left < 8) left = 8;
+            let top = br.bottom + 4;
+            if (vh && top + mr.height > vh - 8) {
+              if (br.top - mr.height - 4 >= 8) top = br.top - mr.height - 4;
+              else top = Math.max(8, vh - mr.height - 8);
+            }
+            if (menuEl.style) {
+              menuEl.style.left = Math.round(left) + 'px';
+              menuEl.style.top = Math.round(top) + 'px';
+            }
+          } else if (typeof parent.getBoundingClientRect === 'function') {
+            const cr = parent.getBoundingClientRect();
+            let left = br.left - cr.left;
+            if (left + mr.width > cr.width - 8) left = cr.width - mr.width - 8;
+            if (left < 8) left = 8;
+            if (vw && br.left + mr.width > vw - 8) left = Math.max(8, Math.min(cr.width - mr.width - 8, br.right - cr.left - mr.width));
+            let top = (br.bottom - cr.top) + 4;
+            if (vh && br.bottom + 4 + mr.height > vh - 8 && br.top - mr.height - 4 >= 8) {
+              top = (br.top - cr.top) - mr.height - 4;
+            }
+            if (menuEl.style) {
+              menuEl.style.left = Math.round(left) + 'px';
+              menuEl.style.top = Math.round(top) + 'px';
+            }
+          }
+        }
+      } catch (e) { /* 定位失败就按默认位置显示 */ }
+      this.updateSubmenuHighlight();
+    } catch (e) { this._menu = null; }
+  }
+
+  closeSubmenu() {
+    const menu = this._menu;
+    this._menu = null;
+    if (!menu) return;
+    try { if (menu.el && typeof menu.el.remove === 'function') menu.el.remove(); else if (menu.el && menu.el.parentNode) menu.el.parentNode.removeChild(menu.el); } catch (e) { /* 忽略 */ }
+  }
+
+  updateSubmenuHighlight() {
+    const menu = this._menu;
+    if (!menu || !menu.el) return;
+    try {
+      const rows = menu.el.children || [];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r && r.classList && typeof r.classList.toggle === 'function') r.classList.toggle('is-active', i === menu.index);
+      }
+    } catch (e) { /* 忽略 */ }
+  }
+
+  moveSubmenu(delta) {
+    const menu = this._menu;
+    if (!menu || !menu.items.length) return;
+    const n = menu.items.length;
+    menu.index = ((menu.index + delta) % n + n) % n;
+    this.updateSubmenuHighlight();
+  }
+
+  chooseSubmenuItem(idx) {
+    const menu = this._menu;
+    if (!menu) return;
+    const it = menu.items[idx];
+    if (!it) return;
+    this.closeSubmenu();
+    if (typeof it.action === 'function') {
+      try { it.action(); } catch (e) { console.error('[Hymns] 快速插入菜单操作失败:', e); }
+    }
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass('hymns-qi');
+    this._keydown = (e) => this.handleKeydown(e);
+    try {
+      if (this.containerEl.removeEventListener) this.containerEl.removeEventListener('keydown', this._keydown, true);
+      if (this.containerEl.addEventListener) this.containerEl.addEventListener('keydown', this._keydown, true);
+    } catch (e) { /* 忽略 */ }
+    this._lastFocusEl = null;
+    this._trackFocus = (ev) => {
+      const t = ev && ev.target;
+      if (!t) return;
+      try { if (this.containerEl && this.containerEl.contains && this.containerEl.contains(t)) this._lastFocusEl = t; } catch (e) { /* 忽略 */ }
+    };
+    this._docKeydown = (e) => {
+      if (this.isOpen === false || !e) return;
+      try {
+        const t = e.target;
+        if (t && this.containerEl && this.containerEl.contains && this.containerEl.contains(t)) return;
+        if (t && typeof t.closest === 'function' && t.closest('.modal-container')) return;
+      } catch (err) { /* 忽略，按接管处理 */ }
+      this.handleKeydown(e);
+    };
+    this._docClick = (e) => {
+      if (this.isOpen === false || !e) return;
+      try {
+        const t = e.target;
+        if (t && typeof t.closest === 'function' && t.closest('.hymns-qi-menu')) return;
+        if (this._menu) {
+          const anchor = this._menu.anchor;
+          if (!anchor || !anchor.contains || !anchor.contains(t)) this.closeSubmenu();
+        }
+        if (t && this.contentEl && this.contentEl.contains && this.contentEl.contains(t)) return;
+        if (t && typeof t.closest === 'function') {
+          const other = t.closest('.modal-container');
+          if (other && this.containerEl && !other.contains(this.containerEl)) return;
+        }
+        const last = this._lastFocusEl;
+        const d = (this.contentEl && this.contentEl.ownerDocument) || document;
+        if (last && last.isConnected !== false && last !== d.body && typeof last.focus === 'function') {
+          try { last.focus({ preventScroll: true }); } catch (e1) { try { last.focus(); } catch (e2) { /* 忽略 */ } }
+          if (this.activeEl() === last) return;
+        }
+        this.focusDefault();
+      } catch (err) { /* 忽略 */ }
+    };
+    this._contentClick = (ev) => {
+      if (!this._menu) return;
+      const t = ev && ev.target;
+      if (this._menu.el && this._menu.el.contains && this._menu.el.contains(t)) return;
+      if (this._menu.anchor && this._menu.anchor.contains && this._menu.anchor.contains(t)) return;
+      this.closeSubmenu();
+    };
+    try {
+      const d = (this.containerEl && this.containerEl.ownerDocument) || document;
+      if (this.contentEl && this.contentEl.addEventListener) this.contentEl.addEventListener('click', this._contentClick, true);
+      if (this.containerEl && this.containerEl.addEventListener) this.containerEl.addEventListener('focusin', this._trackFocus);
+      if (d && d.addEventListener) {
+        d.addEventListener('keydown', this._docKeydown, true);
+        d.addEventListener('click', this._docClick, true);
+      }
+    } catch (e) { /* 忽略 */ }
+
+    const head = contentEl.createDiv({ cls: 'hymns-qi-head' });
+    head.createSpan({ cls: 'hymns-qi-title', text: '快速插入诗歌' });
+    this.queryEl = head.createSpan({ cls: 'hymns-qi-query', text: this.query });
+    this.countEl = head.createSpan({ cls: 'hymns-qi-count', text: '共 ' + this.results.length + ' 首' });
+
+    const tools = contentEl.createDiv({ cls: 'hymns-qi-tools' });
+    this.selectAllBtn = tools.createEl('button', { cls: 'hymns-qi-btn', text: '全选', attr: { type: 'button' } });
+    this.selectAllBtn.title = '全选 / 取消全选（打开弹窗时焦点就在这，空格即可；← → 在按钮间切换）';
+    this.selectAllBtn.addEventListener('click', () => this.toggleAll());
+    this.projectBtn = tools.createEl('button', { cls: 'hymns-qi-btn', text: '投影', attr: { type: 'button' } });
+    this.projectBtn.title = '投影已选诗歌（空格 / 点击选择：窗口投影 / 全屏投影，↑ ↓ 移动、空格选中）';
+    this.projectBtn.addEventListener('click', () => this.toggleSubmenu('project', this.projectBtn));
+
+    this.listEl = contentEl.createDiv({ cls: 'hymns-qi-list' });
+    try {
+      this._focusin = (ev) => {
+        const t = ev && ev.target;
+        if (!t) return;
+        const idx = this.rowChecks().indexOf(t);
+        if (idx !== -1) {
+          this._lastRowIdx = idx;
+          try { this.ensureRowVisible((t.closest && t.closest('.hymns-qi-row')) || t.parentElement || null); } catch (e) { /* 忽略 */ }
+        }
+      };
+      if (this.listEl.addEventListener) this.listEl.addEventListener('focusin', this._focusin);
+    } catch (e) { /* 忽略 */ }
+
+    const hint = contentEl.createDiv({ cls: 'hymns-qi-hint' });
+    hint.setText('空格 勾选 · ←/→ 翻页 · Tab 切换按钮 · ↑/↓ 选诗歌 · 回车 插入PDF链接 · Ctrl/⌘+回车 嵌入PDF · Shift+回车 插入MP3链接 · Alt+回车 嵌入MP3 · Ctrl/⌘+Alt+回车 歌词');
+
+    const foot = contentEl.createDiv({ cls: 'hymns-qi-foot' });
+    this.pageInfo = foot.createSpan({ cls: 'hymns-qi-page' });
+    this.prevBtn = foot.createEl('button', { cls: 'hymns-qi-btn', text: '上一页', attr: { type: 'button' } });
+    this.nextBtn = foot.createEl('button', { cls: 'hymns-qi-btn', text: '下一页', attr: { type: 'button' } });
+    this.selInfo = foot.createSpan({ cls: 'hymns-qi-sel' });
+    this.cancelBtn = foot.createEl('button', { cls: 'hymns-qi-btn', text: '取消', attr: { type: 'button' } });
+    this.cancelBtn.addEventListener('click', () => this.close());
+    this.confirmBtn = foot.createEl('button', { cls: 'hymns-qi-btn hymns-qi-insert', text: '确认', attr: { type: 'button', title: '确认插入（空格 / 点击选择：插入PDF / 嵌入PDF / 插入MP3 / 嵌入MP3 / 复制歌词，↑ ↓ 移动、空格选中）' } });
+    this.confirmBtn.addEventListener('click', () => this.toggleSubmenu('confirm', this.confirmBtn));
+    // 点翻页按钮也走 flipPage：换页后列表回到顶部、焦点落到新一页第一首诗歌
+    this.prevBtn.addEventListener('click', () => this.flipPage(-1));
+    this.nextBtn.addEventListener('click', () => this.flipPage(1));
+
+    this.render();
+    this.focusDefault();
+    try {
+      const surface = this.contentEl;
+      setTimeout(() => {
+        if (!this.contentEl || this.contentEl !== surface) return;
+        if (!surface.isConnected) return;
+        const ae = this.activeEl();
+        const d = (this.contentEl && this.contentEl.ownerDocument) || document;
+        if (!ae || ae === d.body || (surface.contains && !surface.contains(ae))) this.focusDefault();
+      }, 30);
+    } catch (e) { /* 忽略 */ }
+  }
+
+  focusDefault() {
+    try {
+      const btn = this.selectAllBtn;
+      if (btn && typeof btn.focus === 'function') {
+        btn.focus({ preventScroll: true });
+        if (this.activeEl() === btn) return;
+      }
+    } catch (e) { /* 忽略 */ }
+    try {
+      const el = this.contentEl;
+      if (el && typeof el.focus === 'function') {
+        if (typeof el.setAttribute === 'function') el.setAttribute('tabindex', '-1');
+        el.focus({ preventScroll: true });
+      }
+    } catch (e) { /* 忽略 */ }
+  }
+
+  activeEl() {
+    try {
+      const d = (this.contentEl && this.contentEl.ownerDocument) ||
+        (this.containerEl && this.containerEl.ownerDocument) || document;
+      return d.activeElement || null;
+    } catch (e) { return null; }
+  }
+
+  rowChecks() {
+    return Array.isArray(this._rowChecks) ? this._rowChecks.filter(cb => cb && cb.isConnected !== false) : [];
+  }
+
+  isQiBtnDimmed(btn) {
+    if (!btn) return true;
+    try {
+      if (btn.disabled === true) return true;
+      if (typeof btn.getAttribute === 'function' && btn.getAttribute('aria-disabled') === 'true') return true;
+      if (btn.classList && typeof btn.classList.contains === 'function' && btn.classList.contains('is-disabled')) return true;
+    } catch (e) { /* 忽略 */ }
+    return false;
+  }
+
+  // Tab 键在「全选 → 投影 → 取消 → 确认」四个按钮间循环（← / → 改为翻页）
+  navBtns() {
+    return [this.selectAllBtn, this.projectBtn, this.cancelBtn, this.confirmBtn]
+      .filter(b => b && b.isConnected !== false && !this.isQiBtnDimmed(b));
+  }
+
+  listScrollTop() {
+    try { return (this.listEl && this.listEl.scrollTop) || 0; } catch (e) { return 0; }
+  }
+
+  ensureRowVisible(rowEl) {
+    if (!rowEl) return;
+    const apply = () => {
+      try {
+        const list = this.listEl;
+        if (!list || rowEl.isConnected === false) return;
+        const vh = list.clientHeight || 0;
+        if (vh <= 0) return;
+        const cur = list.scrollTop || 0;
+        const top = rowEl.offsetTop || 0;
+        const rh = rowEl.offsetHeight || 0;
+        if (rh <= 0) return;
+        const margin = 8;
+        let next = cur;
+        if (rh > vh - margin * 2) next = top - margin;
+        else if (top < cur) next = top - margin;
+        else if (top + rh > cur + vh) next = top + rh - vh + margin;
+        next = Math.max(0, Math.round(next));
+        if (next !== cur) list.scrollTop = next;
+      } catch (e) { /* 忽略 */ }
+    };
+    apply();
+    try { if (typeof requestAnimationFrame === 'function') requestAnimationFrame(apply); } catch (e) { /* 忽略 */ }
+  }
+
+  render(opts) {
+    const opt = opts || {};
+    this._rowChecks = [];
+    const total = this.results.length;
+    const pages = this.pageCount();
+    if (this.page < 0) this.page = 0;
+    if (this.page >= pages) this.page = pages - 1;
+    const keepScroll = typeof opt.restoreScroll === 'number' ? opt.restoreScroll : this.listScrollTop();
+    this.listEl.empty();
+    const items = this.pageHymns(this.page);
+    for (let i = 0; i < items.length; i++) this.renderRow(items[i]);
+    if (!total) this.listEl.createDiv({ cls: 'hymns-qi-empty', text: '没有匹配的诗歌' });
+    try { this.listEl.scrollTop = Math.max(0, keepScroll || 0); } catch (e) { /* 忽略 */ }
+    this.countEl.setText('共 ' + total + ' 首');
+    this.pageInfo.setText('第 ' + (this.page + 1) + '/' + pages + ' 页');
+    // 分页按钮不用原生 disabled：原生禁用会拿不到焦点，←/→ 会卡在「上一页 / 下一页」过不去
+    this.setQiBtnDim(this.prevBtn, this.page <= 0);
+    this.setQiBtnDim(this.nextBtn, this.page + 1 >= pages);
+    this.updateSelInfo();
+    try {
+      const ae = this.activeEl();
+      const d = (this.contentEl && this.contentEl.ownerDocument) || document;
+      if (!ae || ae === d.body) this.focusDefault();
+    } catch (e) { /* 忽略 */ }
+  }
+
+  renderRow(h) {
+    const row = this.listEl.createEl('label', { cls: 'hymns-qi-row' });
+    const key = this.itemKey(h);
+    const cb = row.createEl('input', { cls: 'hymns-qi-check', attr: { type: 'checkbox' } });
+    if (Array.isArray(this._rowChecks)) this._rowChecks.push(cb);
+    cb.checked = this.selected.has(key);
+    row.classList.toggle('is-selected', cb.checked);
+    cb.addEventListener('change', () => {
+      if (cb.checked) this.selected.add(key); else this.selected.delete(key);
+      row.classList.toggle('is-selected', cb.checked);
+      this.updateSelInfo();
+    });
+    const text = row.createDiv({ cls: 'hymns-qi-text' });
+    const name = text.createDiv({ cls: 'hymns-qi-name' });
+    const label = hymnLabel(h) || h.code || '';
+    if (this.keywords.length) name.innerHTML = highlight(label, this.keywords);
+    else name.setText(label);
+    const snip = lyricsSnippet(this.plugin.getLyrics(h.uid), this.keywords);
+    if (snip) {
+      const sn = text.createDiv({ cls: 'hymns-qi-snippet' });
+      if (this.keywords.length) sn.innerHTML = highlight(snip, this.keywords);
+      else sn.setText(snip);
+    }
+    return row;
+  }
+
+  setQiBtnDim(btn, dim) {
+    if (!btn) return;
+    try {
+      if (btn.classList && typeof btn.classList.toggle === 'function') btn.classList.toggle('is-disabled', !!dim);
+      if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-disabled', dim ? 'true' : 'false');
+      btn.disabled = false;
+      btn.tabIndex = 0;
+    } catch (e) { /* 忽略 */ }
+  }
+
+  updateSelInfo() {
+    const n = this.selected.size;
+    this.selInfo.setText('已选 ' + n + ' 首');
+    const all = this.results.length > 0 && this.results.every(h => this.selected.has(this.itemKey(h)));
+    this.selectAllBtn.setText(all ? '取消全选' : '全选');
+  }
+
+  toggleAll() {
+    const all = this.results.length > 0 && this.results.every(h => this.selected.has(this.itemKey(h)));
+    if (all) {
+      for (const h of this.results) this.selected.delete(this.itemKey(h));
+    } else {
+      for (const h of this.results) this.selected.add(this.itemKey(h));
+    }
+    this.render();
+  }
+
+  focusAt(el) {
+    if (!el || typeof el.focus !== 'function') return false;
+    try { el.focus({ preventScroll: true }); } catch (err) { try { el.focus(); } catch (err2) { /* 忽略 */ } }
+    try { if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); } catch (err) { /* 忽略 */ }
+    return true;
+  }
+
+  moveToolFocus(dir) {
+    const btns = this.navBtns();
+    if (!btns.length) return false;
+    const idx = btns.indexOf(this.activeEl());
+    let next;
+    if (idx === -1) next = dir > 0 ? 0 : btns.length - 1;
+    else {
+      next = idx + dir;
+      if (next < 0) next = btns.length - 1;
+      if (next >= btns.length) next = 0;
+    }
+    return this.focusAt(btns[next]);
+  }
+
+  lastRowIndex(checks) {
+    const list = checks || this.rowChecks();
+    if (!list.length) return -1;
+    const n = Number(this._lastRowIdx);
+    if (!isFinite(n) || n < 0) return -1;
+    return Math.min(Math.floor(n), list.length - 1);
+  }
+
+  focusRowAt(i) {
+    const checks = this.rowChecks();
+    const cb = checks[i];
+    if (!cb) return false;
+    if (!this.focusAt(cb)) return false;
+    this._lastRowIdx = i;
+    let row = null;
+    try { row = (cb.closest && cb.closest('.hymns-qi-row')) || cb.parentElement || null; } catch (e) { row = cb.parentElement || null; }
+    this.ensureRowVisible(row);
+    return true;
+  }
+
+  moveRowFocus(delta) {
+    const checks = this.rowChecks();
+    if (!checks.length) return false;
+    const idx = checks.indexOf(this.activeEl());
+    if (idx === -1) {
+      const last = this.lastRowIndex(checks);
+      if (last !== -1) return this.focusRowAt(last);
+      return this.focusRowAt(delta > 0 ? 0 : checks.length - 1);
+    }
+    if (idx === 0 && delta < 0) {
+      if (this.focusAt(this.selectAllBtn)) return true;
+      return this.focusRowAt(0);
+    }
+    const next = Math.max(0, Math.min(checks.length - 1, idx + delta));
+    return this.focusRowAt(next);
+  }
+
+  flipPage(dir) {
+    const pages = this.pageCount();
+    const target = this.page + dir;
+    if (target < 0 || target >= pages) return false;
+    this.page = target;
+    this.render({ restoreScroll: 0 });
+    try { if (this.listEl) this.listEl.scrollTop = 0; } catch (e) { /* 忽略 */ }
+    const after = this.rowChecks();
+    if (!after.length) return true;
+    // 切换页码后诗歌焦点回到新一页的第一首
+    this._lastRowIdx = 0;
+    this.focusRowAt(0);
+    return true;
+  }
+
+  handleKeydown(e) {
+    if (!e || e.isComposing || e.keyCode === 229) return;
+    const key = e.key;
+    const mod = !!(e.ctrlKey || e.metaKey);
+    if (this._menu) {
+      const isSpace = key === ' ' || key === 'Spacebar' || key === 'Space' || e.keyCode === 32;
+      const isEnter = key === 'Enter' || e.keyCode === 13;
+      if (key === 'Escape') {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+        const anchor = this._menu.anchor;
+        this.closeSubmenu();
+        try { if (anchor && typeof anchor.focus === 'function') anchor.focus({ preventScroll: true }); } catch (err) { /* 忽略 */ }
+        return;
+      }
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+        this.moveSubmenu(key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
+      if (isSpace || isEnter) {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+        this.chooseSubmenuItem(this._menu.index);
+        return;
+      }
+      if (key === 'Tab') {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+        const anchor = this._menu.anchor;
+        this.closeSubmenu();
+        try { if (anchor && typeof anchor.focus === 'function') anchor.focus({ preventScroll: true }); } catch (err) { /* 忽略 */ }
+        this.moveToolFocus(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+        const anchor = this._menu.anchor;
+        const dir = key === 'ArrowRight' ? 1 : -1;
+        this.closeSubmenu();
+        try { if (anchor && typeof anchor.focus === 'function') anchor.focus({ preventScroll: true }); } catch (err) { /* 忽略 */ }
+        this.flipPage(dir);
+        return;
+      }
+      if (key === 'PageDown' || key === 'PageUp') {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+        return;
+      }
+      return;
+    }
+    if (key === 'Escape') {
+      try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+      this.close();
+      return;
+    }
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      if (mod || e.altKey || e.shiftKey) return;
+      if (this.moveRowFocus(key === 'ArrowDown' ? 1 : -1)) {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+      }
+      return;
+    }
+    if (key === 'ArrowRight' || key === 'ArrowLeft') {
+      if (mod || e.altKey || e.shiftKey) return;
+      if (this.flipPage(key === 'ArrowRight' ? 1 : -1)) {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+      }
+      return;
+    }
+    if (key === 'Tab') {
+      try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+      if (this.moveToolFocus(e.shiftKey ? -1 : 1)) { /* 已在 moveToolFocus 内聚焦按钮 */ }
+      return;
+    }
+    if (key === 'PageDown' || key === 'PageUp') {
+      if (mod || e.altKey || e.shiftKey) return;
+      if (this.flipPage(key === 'PageDown' ? 1 : -1)) {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+      }
+      return;
+    }
+    if (key !== 'Enter' && e.keyCode !== 13) return;
+    const noMod = !mod && !e.altKey && !e.shiftKey;
+    if (noMod) {
+      // 「取消」按钮上回车 = 关闭（让按钮自己响应）；「投影」「确认」按钮上回车 = 打开对应选项
+      try {
+        const ae = this.activeEl();
+        if (ae && this.cancelBtn && ae === this.cancelBtn) return;
+        if (ae && this.projectBtn && ae === this.projectBtn) {
+          try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+          this.toggleSubmenu('project', this.projectBtn);
+          return;
+        }
+        if (ae && this.confirmBtn && ae === this.confirmBtn) {
+          try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+          this.toggleSubmenu('confirm', this.confirmBtn);
+          return;
+        }
+      } catch (err) { /* 忽略 */ }
+    }
+    try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+    let mode = 'pdfLink';
+    if (mod && e.altKey) mode = 'lyrics';
+    else if (mod) mode = 'pdfEmbed';
+    else if (e.altKey) mode = 'mp3Embed';
+    else if (e.shiftKey) mode = 'mp3Link';
+    this.insert(mode);
+  }
+
+  resolveRange() {
+    const fallback = this.range;
+    try {
+      if (!this.editor || typeof this.editor.getLine !== 'function' || !fallback) return fallback;
+      const line = fallback.from.line;
+      const text = this.editor.getLine(line);
+      if (typeof text !== 'string') return fallback;
+      const re = /[：:]{2}[^：:\n]{1,120}?[：:]{2}/g;
+      let m, best = null, bestScore = Infinity;
+      while ((m = re.exec(text)) !== null) {
+        const inner = m[0].slice(2, -2).trim();
+        const sameQuery = inner === String(this.query || '').trim();
+        const score = (sameQuery ? 0 : 100000) + Math.abs(m.index - fallback.from.ch);
+        if (score < bestScore) { bestScore = score; best = m; }
+      }
+      if (best) return { from: { line, ch: best.index }, to: { line, ch: best.index + best[0].length } };
+    } catch (e) { /* 定位失败用缓存 range */ }
+    return fallback;
+  }
+
+  project(mode) {
+    const picked = this.pickedHymnsInSelectionOrder();
+    if (!picked.length) { new Notice('请先选择诗歌'); return; }
+    const h = picked[0];
+    if (!h || !h.pdfPath) { new Notice('该诗歌暂无 PDF，无法投影'); return; }
+    const fullscreen = mode === 'fullscreen';
+    // 投影时按「勾选的先后顺序」切歌；缺 PDF 的诗歌不参与左右切换，避免切到空页
+    const navList = picked.filter(x => x && x.pdfPath);
+    let navIndex = navList.indexOf(h);
+    if (navIndex < 0) navIndex = 0;
+    // 记下标记末尾：退出投影时把焦点放回「：：查询：：」后面（标记本身保留）
+    const range = this.resolveRange();
+    const markerEnd = (range && range.to)
+      ? { line: range.to.line, ch: range.to.ch }
+      : ((this.range && this.range.to) ? { line: this.range.to.line, ch: this.range.to.ch } : null);
+    const editor = this.editor;
+    const restoreEditorFocus = () => {
+      try {
+        let ed = editor;
+        if (!ed || typeof ed.focus !== 'function') {
+          const ae = this.app && this.app.workspace && this.app.workspace.activeEditor;
+          if (ae && ae.editor) ed = ae.editor;
+        }
+        if (ed && markerEnd && typeof ed.setCursor === 'function') {
+          ed.setCursor({ line: markerEnd.line, ch: markerEnd.ch });
+        }
+        if (ed && typeof ed.focus === 'function') ed.focus();
+      } catch (e) { /* 忽略 */ }
+    };
+    let ok = false;
+    try {
+      if (this.plugin && typeof this.plugin.projectHymnFromQuickInsert === 'function') {
+        ok = this.plugin.projectHymnFromQuickInsert(h, {
+          fullscreen,
+          nav: { source: 'search', list: navList, index: navIndex },
+          onClosed: restoreEditorFocus
+        });
+      }
+    } catch (e) {
+      new Notice('投影失败：' + (e && e.message ? e.message : String(e)));
+      return;
+    }
+    if (ok === false) return;
+    this.close();
+  }
+
+  insert(mode) {
+    if (!this.editor || typeof this.editor.replaceRange !== 'function') { new Notice('当前没有可用的笔记编辑器'); return; }
+    const picked = this.pickedHymns();
+    if (!picked.length) { new Notice('请先选择诗歌'); return; }
+    const text = hymnQuickInsertFormat(this.plugin, picked, mode);
+    if (!text) {
+      if (mode === 'mp3Link' || mode === 'mp3Embed') new Notice('所选诗歌暂无 MP3');
+      else if (mode === 'lyrics') new Notice('所选诗歌暂无歌词文本');
+      else new Notice('没有可插入的内容');
+      return;
+    }
+    const range = this.resolveRange();
+    try {
+      this.editor.replaceRange(text, range.from, range.to);
+      const lines = text.split('\n');
+      const lastLine = lines[lines.length - 1];
+      this.editor.setCursor({
+        line: range.from.line + lines.length - 1,
+        ch: lines.length === 1 ? range.from.ch + text.length : lastLine.length
+      });
+    } catch (e) {
+      new Notice('插入诗歌失败：' + (e && e.message ? e.message : String(e)));
+      return;
+    }
+    this.close();
+  }
+
+  onClose() {
+    try { if (this._keydown) this.containerEl.removeEventListener('keydown', this._keydown, true); }
+    catch (e) { /* 忽略 */ }
+    this._keydown = null;
+    try { this.closeSubmenu(); } catch (e) { /* 忽略 */ }
+    try {
+      const d = (this.containerEl && this.containerEl.ownerDocument) || document;
+      if (this._contentClick && this.contentEl && this.contentEl.removeEventListener) this.contentEl.removeEventListener('click', this._contentClick, true);
+      if (this._docKeydown && d && d.removeEventListener) d.removeEventListener('keydown', this._docKeydown, true);
+      if (this._docClick && d && d.removeEventListener) d.removeEventListener('click', this._docClick, true);
+      if (this._trackFocus && this.containerEl && this.containerEl.removeEventListener) this.containerEl.removeEventListener('focusin', this._trackFocus);
+      if (this._focusin && this.listEl && this.listEl.removeEventListener) this.listEl.removeEventListener('focusin', this._focusin);
+    } catch (e) { /* 忽略 */ }
+    this._contentClick = null;
+    this._docKeydown = null; this._docClick = null; this._trackFocus = null; this._focusin = null; this._lastFocusEl = null;
+    try { this.contentEl.empty(); } catch (e) { /* 忽略 */ }
+    if (this.onDone) { try { this.onDone(); } catch (e) { /* 忽略 */ } }
+  }
 }
 
 /* ============ 诗歌投影（单页投影：D 切换整屏） ============
@@ -6945,6 +7843,8 @@ class HymnsView extends ItemView {
       if (!p._closingForBible) this.plugin._projResume = null;
       // 退出投影后把焦点还给预览区，方便立刻再按 P
       if (this.mode === 'viewer') { try { this.viewerWrap.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+      // 调用方（如笔记快速插入）可指定退出后的焦点落点
+      if (opts && typeof opts.onClosed === 'function') { try { opts.onClosed(); } catch (e) { /* ignore */ } }
     };
     this.plugin._projection = p;
     p.open();
@@ -7559,12 +8459,7 @@ class HymnsView extends ItemView {
   }
 
   matchAllKeywords(h, keywords) {
-    const meta = (h.code + ' ' + (h.variant || '') + ' ' + (h.title || '') + ' ' + catInfo(h.letter).name).toLowerCase();
-    const lyrics = (this.plugin.getLyrics(h.uid) || '').toLowerCase();
-    return keywords.every((kw) => {
-      const k = kw.toLowerCase();
-      return meta.includes(k) || lyrics.includes(k);
-    });
+    return hymnMatchesKeywords(this.plugin, h, keywords);
   }
 
   /* keepScroll=true 时保留列表当前滚动位置（退出 PDF 返回列表用）；否则回到顶部 */
@@ -8877,6 +9772,8 @@ class HymnsPlugin extends Plugin {
     // 移动端抽屉（浮动）侧边栏划出时，被清空的面板可能不重跑 onOpen 而空白；
     // 监听布局变化，对空白且可见的面板补一次重建（ensureViewsNotBlank → tryRebuildIfBlank）。
     this.registerEvent(this.app.workspace.on('layout-change', () => this.ensureViewsNotBlank()));
+    // 笔记区「：：关键词：：」快速插入诗歌
+    this.installHymnQuickInsert();
 
     this.app.workspace.onLayoutReady(async () => {
       // 先生成侧边栏面板：buildIndex() 扫全库可能要几秒，不能让面板等到索引跑完才出现。
@@ -8957,6 +9854,7 @@ class HymnsPlugin extends Plugin {
   onunload() {
     this._unloaded = true;
     this.destroyNoticeEvents();
+    try { this._hqiDestroy(); } catch (e) { /* ignore */ }
     // 第三重保险：主动注销视图类型，即便 Obsidian 的 registerView 清理回调被跳过也不会残留。
     // unregisterView 内部先判 hasOwnProperty 再 delete，重复调用幂等。
     try {
@@ -9049,6 +9947,275 @@ class HymnsPlugin extends Plugin {
     } catch (e) { /* ignore */ }
   }
 
+
+  /* ===== 笔记区「：：关键词：：」快速插入诗歌（编辑器监听 + 触发 + 数据）===== */
+  installHymnQuickInsert() {
+    this._hqiComposing = false;
+    this.registerEvent(this.app.workspace.on('editor-change', (editor, info) => this._onHymnQuickInsertEditorChange(editor, info)));
+    // 输入法合成状态：合成中不抢开弹窗，等合成结束再按最新文本复核
+    this._hqiCompHandler = (e) => {
+      if (!e) return;
+      if (e.type === 'compositionstart') { this._hqiComposing = true; return; }
+      this._hqiComposing = false;
+      if (this._unloaded || this._hqiIsBusy()) return;
+      if (!this.isHymnEditorFocus(e)) return;
+      this._hqiScheduleWatch(30);
+    };
+    try {
+      document.addEventListener('compositionstart', this._hqiCompHandler, true);
+      document.addEventListener('compositionend', this._hqiCompHandler, true);
+    } catch (e) { /* 忽略 */ }
+    this.register(() => {
+      try {
+        document.removeEventListener('compositionstart', this._hqiCompHandler, true);
+        document.removeEventListener('compositionend', this._hqiCompHandler, true);
+      } catch (e) { /* 忽略 */ }
+    });
+    // 按键抬起 / 输入事件兜底复核：自动配对冒号、输入法上屏、软件直接改 DOM 时
+    // editor-change 可能滞后或不再触发，按编辑器最新文本和光标再查一次
+    this._hqiKeyupHandler = (e) => {
+      const k = e && e.key;
+      if (!e || this._hqiComposing) return;
+      if (typeof k !== 'string') return;
+      if (k.length !== 1 && k !== 'Process' && k !== 'Unidentified') return;
+      if (this._unloaded || this._hqiIsBusy()) return;
+      if (!this.isHymnEditorFocus(e)) return;
+      this._hqiScheduleWatch(30);
+    };
+    try { document.addEventListener('keyup', this._hqiKeyupHandler, true); } catch (e) { /* 忽略 */ }
+    this.register(() => { try { document.removeEventListener('keyup', this._hqiKeyupHandler, true); } catch (e) { /* 忽略 */ } });
+    this._hqiInputHandler = (e) => {
+      if (!e || this._hqiComposing) return;
+      if (this._unloaded || this._hqiIsBusy()) return;
+      if (!this.isHymnEditorFocus(e)) return;
+      this._hqiScheduleWatch(25);
+    };
+    try { document.addEventListener('input', this._hqiInputHandler, true); } catch (e) { /* 忽略 */ }
+    this.register(() => { try { document.removeEventListener('input', this._hqiInputHandler, true); } catch (e) { /* 忽略 */ } });
+    this.register(() => this._hqiDestroy());
+  }
+
+  // 焦点是否在笔记编辑器里（弹窗 / 侧边栏输入框 / 其它界面里按键不归快速插入管）
+  isHymnEditorFocus(e) {
+    try {
+      const tgt = (e && e.target) ? e.target : ((typeof document !== 'undefined') ? document.activeElement : null);
+      if (!tgt) return false;
+      if (typeof tgt.closest === 'function') {
+        if (tgt.closest('.modal-container')) return false;
+        if (tgt.closest('.cm-editor, .CodeMirror, .markdown-source-view, .markdown-preview-view, .markdown-embed')) return true;
+      }
+      return !!tgt.isContentEditable;
+    } catch (err) { return false; }
+  }
+
+  activeHymnQuickInsertEditor() {
+    try {
+      const ws = this.app && this.app.workspace;
+      const ae = ws && ws.activeEditor;
+      if (ae && ae.editor && typeof ae.editor.getLine === 'function') return ae.editor;
+      const leaf = ws && ws.activeLeaf;
+      const ed = leaf && leaf.view && leaf.view.editor;
+      if (ed && typeof ed.getLine === 'function') return ed;
+    } catch (err) { /* 忽略 */ }
+    return null;
+  }
+
+  _hqiIsBusy() {
+    if (this._hqiOpen) return true;
+    if (this._hqiPending) {
+      if ((Date.now() - (this._hqiPendingAt || 0)) > 12000) { this._hqiPending = false; this._hqiPendingAt = 0; return false; }
+      return true;
+    }
+    return false;
+  }
+
+  _hqiMarkerSig(line, marker) {
+    return line + '|' + marker.fromCh + '|' + marker.toCh + '|' + marker.query;
+  }
+
+  _hqiCheckLine(editor, line, slack) {
+    if (this._unloaded || this._hqiIsBusy()) return false;
+    if (!editor || typeof editor.getCursor !== 'function' || typeof editor.getLine !== 'function') return false;
+    try {
+      const c = editor.getCursor('head') || editor.getCursor();
+      if (!c || c.line !== line || typeof c.ch !== 'number') return false;
+      const t = editor.getLine(line);
+      if (typeof t !== 'string') return false;
+      const mk = extractHymnQuickInsertMarker(t, c.ch);
+      if (!mk) return false;
+      const sl = (typeof slack === 'number') ? slack : 2;
+      const tailLen = (/^\s*/.exec(t.slice(mk.toCh)) || [''])[0].length;
+      if (c.ch < mk.toCh - sl || c.ch > mk.toCh + tailLen) return false;
+      const sig = this._hqiMarkerSig(line, mk);
+      const handled = this._hqiHandled;
+      if (handled && handled.sig === sig && handled.text === t) return false;
+      const skip = this._hqiSkip;
+      if (skip && skip.sig === sig && (Date.now() - skip.ts) < 600) return true;
+      this._hqiSkip = { sig, ts: Date.now() };
+      this._hqiOpenMarker(editor, line, mk);
+      return true;
+    } catch (err) { return false; }
+  }
+
+  _hqiScheduleWatch(delay) {
+    try {
+      if (this._unloaded || this._hqiIsBusy()) return;
+      const ed = this.activeHymnQuickInsertEditor();
+      if (!ed || typeof ed.getCursor !== 'function') return;
+      const wait = (typeof delay === 'number' && delay >= 0) ? delay : 30;
+      if (this._hqiWatchTimer) { try { clearTimeout(this._hqiWatchTimer); } catch (err) { /* 忽略 */ } }
+      this._hqiWatchTimer = setTimeout(() => {
+        this._hqiWatchTimer = null;
+        if (this._unloaded || this._hqiIsBusy() || this._hqiComposing) return;
+        try {
+          const c = ed.getCursor('head') || ed.getCursor();
+          if (!c || typeof c.line !== 'number') return;
+          this._hqiCheckLine(ed, c.line, 2);
+        } catch (err) { /* 忽略 */ }
+      }, wait);
+    } catch (err) { /* 忽略 */ }
+  }
+
+  _onHymnQuickInsertEditorChange(editor, info) {
+    if (this._unloaded || this._hqiIsBusy()) return;
+    let lineNo = -1;
+    try {
+      if (!editor || typeof editor.getCursor !== 'function' || typeof editor.getLine !== 'function') return;
+      const cur = editor.getCursor('head') || editor.getCursor();
+      if (!cur || typeof cur.line !== 'number' || typeof cur.ch !== 'number') return;
+      lineNo = cur.line;
+      const lineText = editor.getLine(cur.line);
+      if (typeof lineText !== 'string') return;
+      if (this._hqiHandled && this._hqiHandled.line === cur.line && this._hqiHandled.text !== lineText) {
+        this._hqiHandled = null;
+      }
+      const marker = extractHymnQuickInsertMarker(lineText, cur.ch);
+      if (marker) {
+        const sig = this._hqiMarkerSig(cur.line, marker);
+        const handled = this._hqiHandled;
+        if (handled && handled.sig === sig && handled.text === lineText) return;
+        if (this._hqiComposing) { this._hqiScheduleWatch(30); return; }
+        const tailLen = (/^\s*/.exec(lineText.slice(marker.toCh)) || [''])[0].length;
+        if (cur.ch >= marker.toCh - 1 && cur.ch <= marker.toCh + tailLen) {
+          this._hqiSkip = { sig, ts: Date.now() };
+          this._hqiOpenMarker(editor, cur.line, marker);
+          return;
+        }
+      }
+    } catch (e) {
+      this._hqiOpen = false;
+    }
+    // 兜底复查：editor-change 触发瞬间文本 / 光标可能还没落定（自动配对标点、输入法上屏），
+    // 25ms 没成再过 120ms 补一次，避免刚补全的冒号漏掉弹窗、要删掉重打才触发
+    try {
+      const nowText = (lineNo >= 0) ? editor.getLine(lineNo) : '';
+      if (typeof nowText !== 'string' || !/[：:]{2}/.test(nowText)) return;
+      if (this._hqiRecheckTimer) { try { clearTimeout(this._hqiRecheckTimer); } catch (e) { /* 忽略 */ } }
+      if (this._hqiRecheckLateTimer) { try { clearTimeout(this._hqiRecheckLateTimer); } catch (e) { /* 忽略 */ } }
+      const line = lineNo;
+      this._hqiRecheckTimer = setTimeout(() => {
+        this._hqiRecheckTimer = null;
+        if (this._unloaded || this._hqiIsBusy()) return;
+        if (this._hqiComposing) { this._hqiScheduleWatch(40); return; }
+        this._hqiCheckLine(editor, line, 2);
+      }, 25);
+      this._hqiRecheckLateTimer = setTimeout(() => {
+        this._hqiRecheckLateTimer = null;
+        if (this._unloaded || this._hqiIsBusy() || this._hqiComposing) return;
+        this._hqiCheckLine(editor, line, 2);
+      }, 120);
+    } catch (e) { /* 忽略 */ }
+  }
+
+  _hqiOpenMarker(editor, line, marker) {
+    if (this._unloaded || this._hqiIsBusy() || !marker) return;
+    try {
+      const lines = [];
+      for (let i = 0; i <= line; i++) lines.push(editor.getLine(i));
+      if (hymnQuickInsertInNonProse(lines, line)) return;
+    } catch (e) { return; }
+    marker.line = line;
+    this._hqiOpen = true;
+    void this._openHymnQuickInsert(editor, marker);
+  }
+
+  async _openHymnQuickInsert(editor, marker) {
+    const token = (this._hqiToken = (this._hqiToken || 0) + 1);
+    this._hqiPending = true;
+    this._hqiPendingAt = Date.now();
+    let modal = null;
+    try {
+      if (!this.hymns || !this.hymns.length) {
+        try { await this.buildIndex(); } catch (e) { /* 索引失败按无结果处理 */ }
+      }
+      if (this._unloaded || this._hqiToken !== token) return;
+      if (!this.lyrics || !Object.keys(this.lyrics).length) {
+        try { await this.loadLyrics(); } catch (e) { /* 歌词缺失仍可按编号/歌名搜 */ }
+      }
+      if (this._unloaded || this._hqiToken !== token) return;
+      const found = searchHymnsForQuickInsert(this, marker.query);
+      if (!found.list.length) {
+        new Notice('未找到与「' + marker.query + '」匹配的诗歌');
+        return;
+      }
+      const range = {
+        from: { line: marker.line, ch: marker.fromCh },
+        to: { line: marker.line, ch: marker.toCh }
+      };
+      const sig = this._hqiMarkerSig(marker.line, marker);
+      const onDone = () => {
+        if (this._hqiModal && this._hqiModal !== modal) return;
+        this._hqiModal = null;
+        this._hqiOpen = false;
+        try {
+          const txt = (editor && typeof editor.getLine === 'function') ? editor.getLine(marker.line) : null;
+          if (typeof txt === 'string') this._hqiHandled = { line: marker.line, sig, text: txt };
+        } catch (e) { /* 忽略 */ }
+      };
+      modal = new HymnQuickInsertModal(
+        this.app, this, marker.query, found.list, editor, range, onDone,
+        { keywords: found.keywords || [] }
+      );
+      this._hqiModal = modal;
+      this._hqiOpen = true;
+      // 推迟到当前事件处理结束之后再开窗：不在 editor-change / 按键回调里同步压键盘作用域
+      const openModal = () => {
+        if (this._unloaded || this._hqiModal !== modal) return;
+        try {
+          modal.open();
+        } catch (err) {
+          console.error('[Hymns] 快速插入诗歌弹窗打开失败:', err);
+          if (this._hqiModal === modal) { this._hqiModal = null; this._hqiOpen = false; }
+          try { modal.close(); } catch (e2) { /* 忽略 */ }
+        }
+      };
+      if (typeof setTimeout === 'function') setTimeout(openModal, 0);
+      else openModal();
+    } catch (e) {
+      if (this._hqiModal === modal) this._hqiModal = null;
+      this._hqiOpen = false;
+      console.error('[Hymns] 快速插入诗歌失败:', e);
+    } finally {
+      if (this._hqiToken === token) {
+        this._hqiPending = false;
+        this._hqiPendingAt = 0;
+        if (!modal || this._hqiModal !== modal) this._hqiOpen = false;
+      }
+    }
+  }
+
+  _hqiDestroy() {
+    if (this._hqiRecheckTimer) { try { clearTimeout(this._hqiRecheckTimer); } catch (e) { /* 忽略 */ } this._hqiRecheckTimer = null; }
+    if (this._hqiRecheckLateTimer) { try { clearTimeout(this._hqiRecheckLateTimer); } catch (e) { /* 忽略 */ } this._hqiRecheckLateTimer = null; }
+    if (this._hqiWatchTimer) { try { clearTimeout(this._hqiWatchTimer); } catch (e) { /* 忽略 */ } this._hqiWatchTimer = null; }
+    this._hqiPending = false;
+    this._hqiPendingAt = 0;
+    const m = this._hqiModal;
+    this._hqiModal = null;
+    if (m) { try { m.close(); } catch (e) { /* 忽略 */ } }
+    this._hqiOpen = false;
+  }
+
   /* 是否已有「挂好快捷键监听」的 Hymns 视图。
      视图只有被 Obsidian 实例化并跑过 buildLayout() 才有 _onProjKey；
      leaf 被关掉后 getLeavesOfType 不再返回它，onClose() 也已把监听解绑。 */
@@ -9120,6 +10287,62 @@ class HymnsPlugin extends Plugin {
      只是没有侧边栏可以取目标诗歌，因此优先用恢复点，没有恢复点就打开空状态
      （投影内搜索照样能选歌）。P 恒定窗口、O 恒定全屏，不继承经文投影的整屏状态。
      view 传 null：HymnProjection 内所有 this.view 引用都有守卫。 */
+  /* 从笔记快速插入弹窗直接投影指定诗歌（窗口 / 全屏）：
+     优先复用已打开的 Hymns 视图（音频与侧边栏状态同步）；没有可用视图时退回插件级构造。
+     opts: { fullscreen, nav:{source,list,index}, onClosed() } */
+  projectHymnFromQuickInsert(h, opts) {
+    if (!h) { new Notice('请先选择诗歌'); return false; }
+    if (!h.pdfPath) { new Notice('该诗歌暂无 PDF，无法投影'); return false; }
+    const fullscreen = !!(opts && opts.fullscreen);
+    const nav = (opts && opts.nav) || null;
+    const onClosed = (opts && typeof opts.onClosed === 'function') ? opts.onClosed : null;
+    let view = null;
+    try {
+      const ws = this.app && this.app.workspace;
+      const leaves = (ws && typeof ws.getLeavesOfType === 'function')
+        ? (ws.getLeavesOfType(VIEW_TYPE_HYMNS) || []) : [];
+      for (const l of leaves) {
+        const v = l && l.view;
+        if (v && typeof v.openProjection === 'function') { view = v; break; }
+      }
+    } catch (e) { view = null; }
+    if (view) {
+      try {
+        view.openProjection(h, fullscreen, { explicitMode: true, nav, onClosed });
+        return true;
+      } catch (e) {
+        try { console.error('[Hymns] 复用视图投影失败，改用插件级投影:', e); } catch (e2) { /* ignore */ }
+      }
+    }
+    const existing = this._projection;
+    if (existing && !existing._closed) { try { existing.close(); } catch (e) { /* ignore */ } this._projection = null; }
+    this._projResume = null;
+    setProjectionFsIntent(false);
+    markProjectionFullscreenHandoff(false);
+    try {
+      const d0 = (typeof document !== 'undefined') ? document : null;
+      const startFs = !this.app.isMobile && fullscreen;
+      if (!startFs && d0 && d0.fullscreenElement && typeof d0.exitFullscreen === 'function') {
+        const q0 = d0.exitFullscreen();
+        if (q0 && typeof q0.catch === 'function') q0.catch(() => { /* ignore */ });
+      }
+      const p = new HymnProjection(this.app, this, h, d0, null, startFs);
+      p._pendingNav = nav;
+      p.onClose = () => {
+        if (this._projection === p) this._projection = null;
+        if (onClosed) { try { onClosed(); } catch (e) { /* ignore */ } }
+      };
+      this._projection = p;
+      p.open();
+      if (!startFs) ensureWindowProjectionNotFullscreen(d0);
+      return true;
+    } catch (e) {
+      this._projection = null;
+      try { new Notice('打开诗歌投影失败：' + (e && e.message ? e.message : e)); } catch (err) { /* ignore */ }
+      return false;
+    }
+  }
+
   launchProjectionGlobally(mode) {
     const wantFs = (mode === 'fullscreen');
     const proj = this._projection;

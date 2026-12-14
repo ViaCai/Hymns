@@ -17,6 +17,7 @@
 - **MP3 播放**：一键播放诗歌音频，支持顺序 / 单曲循环 / 列表循环；可切换音频来源。
 - **收藏与播放列表**：收藏诗歌；内置 7 个主题歌单（倪柝声 / 李常受 / 余洁麟 / 和受恩 / 霍华德 / 以撒·华滋 / 约翰·牛顿），也可自建歌单。
 - **联动**：可在底部播放栏「联动」里勾选 MP3 随 PDF 切换以及 PDF 随 MP3 切换。
+- **笔记里快速插入诗歌**：在笔记正文输入 `：：关键词：：`（半角 `::` 也可）并补全收尾冒号，立即弹出诗歌选择窗。支持编号（`：：d340：：`）、歌名或歌词关键词（`：：恩典：：`）、字母＋关键词（`：：d恩典：：`，只查大本诗歌）；只写一本诗歌字母时（`：：d：：` / `：：b：：`）按编号每 100 首一页（`D001–D099`、`D100–D199`…），附录放最后一页。代码块与 frontmatter 内不会触发。
 - **复制链接或嵌入笔记**：可将诗歌 PDF 或 MP3 嵌入笔记，或者复制链接到笔记。
 - **分享 / 复制文件**：在诗歌右边的「⋯」菜单里点「分享 PDF」或「分享 MP3」，就能把文件交给其它软件。
   - **手机（安卓 / iOS）**：弹出系统分享面板，直接选微信、QQ 等发出去。
@@ -38,6 +39,21 @@
   - 页面自动等比适配：区域偏宽时适应高度（左右留黑边），区域偏高时适应宽度（上下留黑边），任何比例下都不会超出界面或被裁切。
 - **文件名不带歌名也能显示歌名**：儿童诗歌（`E001`）、新歌颂咏（`X001`）这类只叫编号的 PDF，歌名只印在 PDF 正文里；插件会用歌词索引里从正文抽出的标题自动补齐，列表、搜索、歌词页都会显示真正的歌名。扫描版（无文本层）的 PDF 抽不出标题，仍显示分类名。
 - **可自行更换 PDF 和 MP3**：如果你有更好的 PDF 或 MP3 资源，可自行替换原始文件，也可新增文件，只要按照命名规律改名字即可。
+
+### 笔记区快速插入诗歌
+
+在笔记正文输入 `：：查询：：`（如 `：：d340：：`、`：：恩典：：`、`：：d恩典：：`；全角 `：：` 与半角 `::` 均可）并补全收尾冒号，就会弹出诗歌选择窗。检索规则与侧边栏一致：编号、歌名、歌词关键词，以及 `d` / `b` / `db` 等诗歌本范围前缀。只写一本诗歌字母（`：：d：：`、`：：b：：`）时，每页显示该本诗歌的 100 个编号区间（`D001–D099`、`D100–D199`……），附录排在最后一页。
+
+- **选择与翻页**：`↑` `↓` 在诗歌行间移动，`空格` 勾选 / 取消当前焦点处，`Tab` 在「全选 / 投影 / 取消 / 确认」按钮间切换，`←` `→`（或 `PageUp` `PageDown`）翻页，换页后焦点回到该页第一首；`Esc` 关闭弹窗。
+- **插入方式**：
+  - `回车`：插入 PDF 链接（`[[D340.pdf]]`）
+  - `Ctrl / ⌘ + 回车`：嵌入 PDF（`![[D340.pdf]]`）
+  - `Shift + 回车`：插入 MP3 链接
+  - `Alt + 回车`：嵌入 MP3
+  - `Ctrl / ⌘ + Alt + 回车`：写入歌词（与「复制歌词」同格式，含编号、歌名与分节）
+  - 也可以把焦点移到「确认」按 `空格` 或 `回车`，在菜单里用 `↑` `↓` 选「插入PDF / 嵌入PDF / 插入MP3 / 嵌入MP3 / 复制歌词」，`空格` 确认。
+- **投影**：焦点移到「投影」按 `空格` 或 `回车`，可选「窗口投影 / 全屏投影」。投影按勾选诗歌的先后顺序进行，投影中按 `←` `→` 按这个顺序切歌；退出投影后笔记里的 `：：查询：：` 标记会保留，光标回到标记后面。
+- **多选**：链接每行一条，歌词之间空一行；所选诗歌缺少 MP3 或歌词时会跳过并提示。
 
 ### 文件命名与配对规则
 
@@ -162,6 +178,10 @@ Via BRAT: add `ViaCai/Hymns` in the BRAT plugin and let it install the latest re
     - On phones (Android / iOS) the system share sheet opens, so you can send the file straight to WeChat, QQ, etc.
     - On desktop there is no system share sheet, so the **file itself is copied to the clipboard** — just press `Ctrl+V` (⌘V) in the target app.
     - If copying is not possible on that machine, the file's folder is opened with the file selected, so you can still press `Ctrl+C`; the full file path is copied as well.
+
+10. **Quick insert in notes** — type `：：query：：` (or `::query::`) in a note and complete the closing colons to open the hymn picker. Queries work like the sidebar: number (`d340`), title or lyric keywords (`恩典`), and series prefixes (`d恩典`, or a bare `d` / `b` which pages by hymn numbers in hundreds: D001–D099, D100–D199…).
+    - `↑` / `↓` move between hymns, `Space` toggles the focused hymn (or activates a focused button), `Tab` cycles the 全选 / 投影 / 取消 / 确认 buttons, `←` / `→` (or `PageUp` / `PageDown`) flip pages (`Esc` closes).
+    - `Enter` inserts the PDF link, `Ctrl/⌘+Enter` embeds the PDF, `Shift+Enter` inserts the MP3 link, `Alt+Enter` embeds the MP3, `Ctrl/⌘+Alt+Enter` inserts the lyrics. The 「确认」 menu also offers 插入PDF / 嵌入PDF / 插入MP3 / 嵌入MP3 / 复制歌词; the 「投影」 menu offers window / fullscreen projection in the order you selected the hymns (use `←` / `→` while projecting to move through them). The `：：query：：` marker is kept when projection ends.
 
 ### Settings
 
