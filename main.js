@@ -163,6 +163,17 @@ const UPDATE_BASE = 'https://raw.githubusercontent.com/' + UPDATE_REPO + '/' + U
 
 // ==================== 更新日志内容（供弹窗离线展示；缺失时回退到远端 CHANGELOG.md）====================
 const CHANGELOG_CONTENT = {
+  '2.11.0': `## [2.11.0] - 2026-12-23
+
+### 本次更新
+- **多设备同步后不用重启 Obsidian**：另一台设备通过同步插件传来的新诗歌（PDF / MP3）、歌词、自建歌单、最近打开和投影历史，插件会自动发现并读进来，不用再手动重启。
+- **歌单和历史不再互相覆盖**：设置、歌单、最近打开、白板索引各自独立保存；平时切歌只更新最近打开，不会连带把另一台设备新建的歌单盖回旧版本。旧版数据首次启动会自动迁移并清理。
+- **诗歌列表可以滑着翻页**：在列表里左右滑（或鼠标横拖）切上一页 / 下一页；滑到页尾继续往下滚、或到顶继续往上滚，会自动翻到相邻页。手机上右滑不会再带出侧边栏。
+- **手机 / 平板打完字按确定键收起输入法**：侧边栏和投影里的搜索框打字后按确定键就会收起软键盘，搜索词和结果都保留；投影里按确定键只收键盘，不会替你切歌。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。
+- 多设备使用时建议各端都升到这一版，同步体验最一致。`,
   '2.10.0': `## [2.10.0] - 2026-12-15
 
 ### 本次更新
@@ -3178,7 +3189,9 @@ function isHymnsMobileEnv() {
 function isProjectionEnterKey(e) {
   if (!e) return false;
   const k = e.key;
-  if (k === 'Enter' || k === 'NumpadEnter') return true;
+  // 移动端软键盘的「前往 / 完成 / 搜索」键在部分机型上报这些 key 名
+  if (k === 'Enter' || k === 'NumpadEnter' || k === 'Go' || k === 'Done' ||
+      k === 'Search' || k === 'Return') return true;
   const kc = (typeof e.keyCode === 'number' && e.keyCode) ||
     (typeof e.which === 'number' && e.which) || 0;
   if (kc !== 13) return false;
@@ -3202,6 +3215,38 @@ function hasVisibleTextEntry(el) {
     if ((r.right || 0) <= 0 || (r.bottom || 0) <= 0) return false;
     return true;
   } catch (e) { return true; }
+}
+
+/* 移动端收起软键盘：浏览器没有「关闭输入法」的 API，标准做法是让当前输入框失焦。
+   Obsidian 移动端还有一颗屏幕外的隐藏输入 m-input 常年占着 activeElement，
+   只 blur 自己的框时它可能仍拽着键盘，所以一并 blur，再把焦点移到非输入容器。
+   不关闭搜索条、不清搜索词，只把挡住结果列表的键盘收走。 */
+function dismissMobileKeyboard(rootEl, inputEl) {
+  if (!isHymnsMobileEnv()) return;
+  const doc = (rootEl && rootEl.ownerDocument) || (inputEl && inputEl.ownerDocument) ||
+    (typeof document !== 'undefined' ? document : null);
+  if (!doc) return;
+  try { if (inputEl && typeof inputEl.blur === 'function') inputEl.blur(); } catch (e) { /* ignore */ }
+  try {
+    const ae = doc.activeElement;
+    if (ae && typeof ae.blur === 'function') ae.blur();
+  } catch (e) { /* ignore */ }
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      const hidden = doc.querySelectorAll('.m-input, #m-input, textarea.m-input');
+      for (let i = 0; i < hidden.length; i++) {
+        if (hidden[i] && typeof hidden[i].blur === 'function') hidden[i].blur();
+      }
+    } catch (e) { /* ignore */ }
+  }
+  try {
+    const target = (rootEl && typeof rootEl.focus === 'function') ? rootEl : doc.body;
+    if (target && typeof target.focus === 'function') {
+      if (typeof target.getAttribute === 'function' && !target.getAttribute('tabindex') &&
+          typeof target.setAttribute === 'function') target.setAttribute('tabindex', '-1');
+      target.focus({ preventScroll: true });
+    }
+  } catch (e) { /* ignore */ }
 }
 
 /* 安卓状态栏兜底：Obsidian 会把真实状态栏高度注入 --safe-area-inset-top，
@@ -5146,6 +5191,20 @@ class HymnProjection {
     return panel;
   }
 
+  /* 外部同步重载后：面板若正开着，原地重画内容并保留滚动 / 光标位置 */
+  refreshOpenPanel() {
+    if (!this.panelEl || this._closed || !this.panelEl.parentNode) return;
+    const kind = this._panelKind;
+    if (!kind) return;
+    try { this.saveProjectionPanelState(); } catch (e) { /* ignore */ }
+    if (kind === 'picker') this.renderPickerPanel(true);
+    else if (kind === 'recent') this.renderRecentPanel();
+    else {
+      const mem = listMemory(this.plugin);
+      this.renderPlaylistPanel(mem && mem.playlist.valid ? mem.playlist.name : null, true);
+    }
+  }
+
   /* 第一级面板：最近打开（＝投影历史，同一份记录，最新在上）。
      这里点诗是「回看」：不写 addRecent、不改历史次序；关面板时把滚动 / 光标位置留住，
      再点「历史记录」还停在原处，方便接着往下看下一首。 */
@@ -5512,8 +5571,13 @@ class HymnProjection {
       }
       if (k === 'Enter') {
         e.preventDefault(); e.stopPropagation();
-        const h = (this._projSuggestItems || [])[this._projSuggestIndex || 0];
-        if (h) this.pickProjHymn(h);
+        // 移动端：打完字按确定键只收起输入法、先不切歌，候选列表原样留着供点选；
+        // 桌面端保持原行为（有候选时 Enter 直接投影第一首）。
+        if (isHymnsMobileEnv()) dismissMobileKeyboard(this.el, this.searchEl);
+        else {
+          const h = (this._projSuggestItems || [])[this._projSuggestIndex || 0];
+          if (h) this.pickProjHymn(h);
+        }
         return;
       }
       if (k === 'ArrowDown' || k === 'ArrowUp') {
@@ -7296,6 +7360,7 @@ class HymnsView extends ItemView {
     this.createLaunchButton(titleRow);
 
     this.resultsEl = this.listWrap.createDiv({ cls: 'hymns-results' });
+    this.bindListGestures();
 
     /* ---- 底部工具条：搜索框在下、分类与翻页再下一行（分类右侧为 上一页|页码|下一页） ---- */
     const foot = this.listWrap.createDiv({ cls: 'hymns-footbar' });
@@ -8235,12 +8300,16 @@ class HymnsView extends ItemView {
   }
 
   onKey(e) {
+    // 中文输入法选词时的 Enter 不算「确定键」，别把候选词确认当成收键盘 / 打开诗歌
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); this.moveSelection(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); this.moveSelection(-1); }
-    else if (e.key === 'Enter') {
+    else if (isProjectionEnterKey(e)) {
       e.preventDefault();
       const it = this.visibleItems[this.selectedIndex];
       if (it) this.openInViewer(it.hymn);
+      // 移动端打完字按确定键：收起输入法，让实时筛选结果完整露出来（保留搜索词与搜索框）
+      if (isHymnsMobileEnv()) dismissMobileKeyboard(this.contentEl, this.searchEl);
     }
   }
 
@@ -9466,6 +9535,100 @@ class HymnsView extends ItemView {
     }
   }
 
+  /* 诗歌列表手势翻页：
+     - 左右滑动 / 鼠标横拖：左滑（dx<0）下一页、右滑（dx>0）上一页，与投影和 PDF 查看器口径一致；
+     - 已经滚到列表底部（如 0-99 的 D099）后继续滚轮向下 / 触屏上滑 → 下一页，
+       已在顶部继续反向 → 上一页；
+     - 仅非搜索、有多页时生效；翻页后吞掉紧随的 click，避免误打开诗歌。 */
+  bindListGestures() {
+    const el = this.resultsEl;
+    if (!el) return;
+    const canFlip = () => !((this.query || '').trim()) && (this.pageCount || 1) > 1;
+    const flip = (dir) => {
+      if (!canFlip()) return false;
+      const total = this.pageCount || 1;
+      const target = this.page + dir;
+      if (target < 0 || target >= total) return false;
+      const now = Date.now();
+      if (now - (this._listFlipAt || 0) < 450) return false;   // 惯性滚动期间不连翻多页
+      this._listFlipAt = now;
+      this._listGestureFlipped = true;
+      clearTimeout(this._listFlipClickTimer);
+      this._listFlipClickTimer = setTimeout(() => { this._listGestureFlipped = false; }, 350);
+      this.page = target;
+      this.renderList();
+      return true;
+    };
+    const atEdge = (dir) => {
+      const ch = el.clientHeight || 0, sh = el.scrollHeight || 0, st = el.scrollTop || 0;
+      return dir > 0 ? (sh - ch - st <= 4) : (st <= 2);
+    };
+
+    // 鼠标滚轮：已经到底还继续向下滚 → 下一页；到顶继续向上滚 → 上一页
+    el.addEventListener('wheel', (e) => {
+      if (!canFlip() || !e || !e.deltaY) return;
+      if ((e.deltaY > 0 && atEdge(1)) || (e.deltaY < 0 && atEdge(-1))) {
+        if (flip(e.deltaY > 0 ? 1 : -1)) { e.preventDefault(); e.stopPropagation(); }
+      }
+    }, { passive: false });
+
+    // 触屏：水平滑翻页；到顶/到底后继续沿同方向拖也翻页（移动端触摸滚动不发 wheel）
+    // 移动端 Obsidian 会把横向滑动当作「拉出侧栏 / 切换标签页」，所以列表可翻页时
+    // 在 touchstart 就截断冒泡，touchmove 一旦判定为横向意图便 preventDefault + stopPropagation，
+    // 让这串手势只归列表自己，不再把侧栏带出来；纵向滚动与搜索态完全放行。
+    let ts = null;
+    el.addEventListener('touchstart', (e) => {
+      const t = e.touches && e.touches[0];
+      if (!t || (e.touches && e.touches.length !== 1)) { ts = null; return; }
+      ts = { x: t.clientX, y: t.clientY, atTop: atEdge(-1), atBottom: atEdge(1), done: false, horiz: false };
+      if (canFlip()) e.stopPropagation();
+    }, { passive: true, capture: true });
+    el.addEventListener('touchmove', (e) => {
+      if (!ts || ts.done || !canFlip()) return;
+      const t = e.touches && e.touches[0];
+      if (!t || (e.touches && e.touches.length !== 1)) return;
+      const dx = t.clientX - ts.x, dy = t.clientY - ts.y;
+      // 12px 就判定横向意图（远早于 Obsidian 的手势阈值），先拦住系统/App 手势
+      if (!ts.horiz && Math.abs(dx) >= 12 && Math.abs(dx) >= Math.abs(dy) * 1.5) ts.horiz = true;
+      if (ts.horiz) { e.preventDefault(); e.stopPropagation(); }
+      if (Math.abs(dx) >= 60 && Math.abs(dx) >= Math.abs(dy) * 1.5) {
+        ts.done = true;
+        flip(dx < 0 ? 1 : -1);
+        return;
+      }
+      if (Math.abs(dy) >= 60 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+        if (dy < 0 && ts.atBottom) { ts.done = true; flip(1); }
+        else if (dy > 0 && ts.atTop) { ts.done = true; flip(-1); }
+      }
+    }, { passive: false, capture: true });
+    el.addEventListener('touchend', () => { ts = null; }, { passive: true });
+    el.addEventListener('touchcancel', () => { ts = null; }, { passive: true });
+
+    // 鼠标横拖翻页（与 PDF 查看器口径一致）
+    let ms = null;
+    el.addEventListener('pointerdown', (e) => {
+      if (!e || e.pointerType !== 'mouse' || e.button !== 0) return;
+      ms = { x: e.clientX, y: e.clientY, done: false };
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!ms || ms.done || !canFlip() || !e) return;
+      const dx = e.clientX - ms.x, dy = e.clientY - ms.y;
+      if (Math.abs(dx) >= 60 && Math.abs(dx) >= Math.abs(dy) * 1.5) {
+        ms.done = true;
+        flip(dx < 0 ? 1 : -1);
+      }
+    });
+    el.addEventListener('pointerup', () => { ms = null; });
+    el.addEventListener('pointercancel', () => { ms = null; });
+
+    // 手势翻页后吞掉紧随的 click，避免松手时误打开列表里的诗歌
+    el.addEventListener('click', (e) => {
+      if (!this._listGestureFlipped) return;
+      e.preventDefault(); e.stopPropagation();
+      this._listGestureFlipped = false;
+    }, true);
+  }
+
   /* PDF 查看器手势：左右滑动切歌（统一走 Pointer Events，鼠标拖拽与触屏滑动都支持）。
      从左往右划（dx>0）= 上一首；从右往左划（dx<0）= 下一首。
      只认「横向明显」的手势（|dx|≥60px 且 |dx|≥1.5×|dy|），纵向滚动不受影响。 */
@@ -9645,61 +9808,20 @@ class HymnsPlugin extends Plugin {
     this.installUnloadGuard();
     this.reclaimStaleViewTypes();
     const data = await this.loadData() || {};
-    this.settings = Object.assign({
-      // 留空 = 扫描整个仓库（零配置即可用；识别靠文件名编号，路径只用于缩小范围）
-      pdfFolder: '',
-      mp3Folder: '',
-      whiteboardFolder: '',  // 白板诗歌合订本目录（可选），留空 = 全仓库按 b/c/d/e/q/x.pdf 文件名识别
-      autoPlayMP3: false,
-      playMode: 'sequential',
-      // 安装 / 启用插件后自动在右侧边栏生成诗歌面板（已有面板时不重复建）
-      autoOpenSidebar: true,
-      recentLimit: RECENT_LIMIT_DEFAULT,  // 「最近打开 / 投影历史」同一份记录，默认 50 首（1–200）
-      pdfFollow: false,     // PDF 联动：选中后侧边栏 PDF 随播放变动，默认关闭
-      autoCheckUpdate: true, // 每次启动 Obsidian 都自动检测一次更新
-      lastVersion: '',       // 上次已记录的版本号，用于判断「是否升级」并弹更新说明
-      dismissedVersion: '',  // 用户点「稍后」的版本号，避免重复打扰
-      lastUpdateCheckAt: 0,  // 上次检查更新的时间戳（毫秒），用于节流
-      // 投影通告：与 Bible search and reader 共用 bible-notice.md，位置变更两端同步
-      noticeFolder: '',
-      noticeMode: 'top',
-      noticeTopZoneHeight: 120,
-      noticeBottomZoneHeight: 120,
-      noticeDividerWidth: 2,
-      noticeTitleFontSize: null,   // null = 跟随投影字号
-      noticeBodyFontSize: null,
-      // 顶栏时钟：与 Bible 投影同一套字段名与默认值
-      projectionClockEnabled: true,
-      projectionClockSeconds: false,
-      projectionClockFontSize: 40,
-      // 投影黑屏：与 Bible 投影同字段名、同默认值，各自保存
-      projectionAutoBlank: false,
-      projectionAutoBlankMode: 'content',
-      projectionAutoBlankMinutes: 5,
-      projectionAutoUnblank: true
-    }, data.settings || {});
-    // 通告设置归一化（旧 data.json 里没有这些字段时给默认值）
-    this.settings.noticeFolder = normalizeNoticeFolder(this.settings.noticeFolder);
-    this.settings.noticeMode = normalizeNoticeMode(this.settings.noticeMode);
-    this.settings.noticeTopZoneHeight = normalizeNoticeZoneHeight(this.settings.noticeTopZoneHeight);
-    this.settings.noticeBottomZoneHeight = normalizeNoticeZoneHeight(this.settings.noticeBottomZoneHeight);
-    this.settings.noticeDividerWidth = normalizeNoticeDividerWidth(this.settings.noticeDividerWidth);
-    this.settings.noticeTitleFontSize = normalizeNoticeFontSize(this.settings.noticeTitleFontSize);
-    this.settings.noticeBodyFontSize = normalizeNoticeFontSize(this.settings.noticeBodyFontSize);
-    this.settings.projectionClockFontSize = normalizeProjectionClockFontSize(this.settings.projectionClockFontSize);
-    this.settings.projectionClockEnabled = this.settings.projectionClockEnabled !== false;
-    this.settings.projectionClockSeconds = !!this.settings.projectionClockSeconds;
-    this.settings.projectionAutoBlank = !!this.settings.projectionAutoBlank;
-    this.settings.projectionAutoBlankMode = normalizeProjAutoBlankMode(this.settings.projectionAutoBlankMode);
-    this.settings.projectionAutoBlankMinutes = normalizeProjAutoBlankMinutes(this.settings.projectionAutoBlankMinutes);
-    this.settings.projectionAutoUnblank = this.settings.projectionAutoUnblank !== false;
-    this.playlists = data.playlists || [];
-    this.removedBuiltinIds = data.removedBuiltinIds || [];
-    // 启动时也按当前上限裁剪一次：改小设置后遗留的旧记录不会一直挂着
-    this.recent = (data.recent || []).slice(0, clampRecentLimit(this.settings.recentLimit));
+    this.settings = this.normalizeSettings(data.settings || {});
+    this._initExtSyncState();
+    this._lastDataText = JSON.stringify({ settings: this.settings });
+    const plReady = await this._loadPlaylists(data);
+    const rcReady = await this._loadRecent(data);
+    const wbReady = await this._loadWhiteboardIndex(data);
+    // 三份独立文件都就绪后，若 data.json 还残留旧版歌单/历史/白板索引字段，等布局就绪时清一次
+    this._legacyDataNeedsClean = !!(plReady && rcReady && wbReady && (
+      Object.prototype.hasOwnProperty.call(data, 'playlists') ||
+      Object.prototype.hasOwnProperty.call(data, 'removedBuiltinIds') ||
+      Object.prototype.hasOwnProperty.call(data, 'recent') ||
+      Object.prototype.hasOwnProperty.call(data, 'whiteboardIndex')));
     this.ensureBuiltinPlaylists();   // 首次加载自动写入内置默认播放列表
     this.hymns = [];
-    this.whiteboardIndex = data.whiteboardIndex || {};   // 各分类白板合订本的「编号 → 页码」缓存
     this.mp3Count = 0;          // 全库 MP3 总数（buildIndex 填充）
     this.hymnByUid = new Map();
     this.groupByCode = new Map();
@@ -9711,7 +9833,7 @@ class HymnsPlugin extends Plugin {
     this._pdfScroll = {};        // 各诗歌 PDF 的滚动位置（uid → scrollTop），跨视图重建保留
     this._pdfScrollRatio = {};   // 各诗歌 PDF 的滚动比例（uid → scrollTop/scrollHeight），宽度变化后按比例恢复到同一页
 
-    /* 「最近打开」与投影历史是同一份记录，存在 data.json 的 recent 里（持久化）。
+    /* 「最近打开」与投影历史是同一份记录，存在 recent.json 的 recent 里（持久化）。
        这里只留恢复点与派生视图：_projHistory 由 syncProjectionHistory() 按 recent
        的面板顺序解析（最新在前，下标＝面板行号），_projHistoryIndex 是游标。 */
     this._projResume = null;       // { hymn, pageNo }：被经文投影请走时记下，下次 P 原样恢复
@@ -9797,11 +9919,74 @@ class HymnsPlugin extends Plugin {
       // 索引与歌词都就绪后，把侧边栏和标签页一并刷新，两边都能立刻用
       // （刚自动生成的面板也在这里补上诗歌列表）
       this.refreshAllViews();
+      // 一次性清掉 data.json 里旧版遗留的歌单/历史/白板索引字段（仅在三份独立文件都就绪时）
+      if (this._legacyDataNeedsClean) {
+        try {
+          await this.saveData(this.allData());
+          await this._markSelfExtWrite('data');
+          this._legacyDataNeedsClean = false;
+        } catch (e) { console.warn('[Hymns] 清理旧 data.json 字段失败', e); }
+      }
+      // 启动同步监听（等索引与歌词就绪后再建基线，避免把启动期自己写的文件误判成外部更新）
+      try { this.installExternalSyncWatcher(); } catch (e) { console.warn('[Hymns] 外部同步监听启动失败', e); }
       // 插件已成功加载 → 上一轮更新留下的 .old 回滚备份已完成使命，清理掉，避免目录里堆一堆备份文件
       this.cleanOldBackups();
       // 启动后自动检测更新（每次启动都检查，仅受 settings.autoCheckUpdate 控制）
       this.onUpdateFlow();
     });
+  }
+
+  /* 设置默认值 + 归一化：启动时与「外部 data.json 重载」共用同一套口径 */
+  normalizeSettings(raw) {
+    const s = Object.assign({
+      // 留空 = 扫描整个仓库（零配置即可用；识别靠文件名编号，路径只用于缩小范围）
+      pdfFolder: '',
+      mp3Folder: '',
+      whiteboardFolder: '',  // 白板诗歌合订本目录（可选），留空 = 全仓库按 b/c/d/e/q/x.pdf 文件名识别
+      autoPlayMP3: false,
+      playMode: 'sequential',
+      // 安装 / 启用插件后自动在右侧边栏生成诗歌面板（已有面板时不重复建）
+      autoOpenSidebar: true,
+      recentLimit: RECENT_LIMIT_DEFAULT,  // 「最近打开 / 投影历史」同一份记录，默认 50 首（1–200）
+      pdfFollow: false,     // PDF 联动：选中后侧边栏 PDF 随播放变动，默认关闭
+      autoCheckUpdate: true, // 每次启动 Obsidian 都自动检测一次更新
+      lastVersion: '',       // 上次已记录的版本号，用于判断「是否升级」并弹更新说明
+      dismissedVersion: '',  // 用户点「稍后」的版本号，避免重复打扰
+      lastUpdateCheckAt: 0,  // 上次检查更新的时间戳（毫秒），用于节流
+      // 投影通告：与 Bible search and reader 共用 bible-notice.md，位置变更两端同步
+      noticeFolder: '',
+      noticeMode: 'top',
+      noticeTopZoneHeight: 120,
+      noticeBottomZoneHeight: 120,
+      noticeDividerWidth: 2,
+      noticeTitleFontSize: null,   // null = 跟随投影字号
+      noticeBodyFontSize: null,
+      // 顶栏时钟：与 Bible 投影同一套字段名与默认值
+      projectionClockEnabled: true,
+      projectionClockSeconds: false,
+      projectionClockFontSize: 40,
+      // 投影黑屏：与 Bible 投影同字段名、同默认值，各自保存
+      projectionAutoBlank: false,
+      projectionAutoBlankMode: 'content',
+      projectionAutoBlankMinutes: 5,
+      projectionAutoUnblank: true
+    }, raw || {});
+    // 通告设置归一化（旧 data.json 里没有这些字段时给默认值）
+    s.noticeFolder = normalizeNoticeFolder(s.noticeFolder);
+    s.noticeMode = normalizeNoticeMode(s.noticeMode);
+    s.noticeTopZoneHeight = normalizeNoticeZoneHeight(s.noticeTopZoneHeight);
+    s.noticeBottomZoneHeight = normalizeNoticeZoneHeight(s.noticeBottomZoneHeight);
+    s.noticeDividerWidth = normalizeNoticeDividerWidth(s.noticeDividerWidth);
+    s.noticeTitleFontSize = normalizeNoticeFontSize(s.noticeTitleFontSize);
+    s.noticeBodyFontSize = normalizeNoticeFontSize(s.noticeBodyFontSize);
+    s.projectionClockFontSize = normalizeProjectionClockFontSize(s.projectionClockFontSize);
+    s.projectionClockEnabled = s.projectionClockEnabled !== false;
+    s.projectionClockSeconds = !!s.projectionClockSeconds;
+    s.projectionAutoBlank = !!s.projectionAutoBlank;
+    s.projectionAutoBlankMode = normalizeProjAutoBlankMode(s.projectionAutoBlankMode);
+    s.projectionAutoBlankMinutes = normalizeProjAutoBlankMinutes(s.projectionAutoBlankMinutes);
+    s.projectionAutoUnblank = s.projectionAutoUnblank !== false;
+    return s;
   }
 
   /* 卸载链保险丝。Obsidian Component.unload() 是
@@ -10449,10 +10634,511 @@ class HymnsPlugin extends Plugin {
     try { ws.revealLeaf(leaf); } catch (e) { /* ignore */ }
   }
 
+  /* 四份数据各管一摊、互不牵连（不做 data.json 旧字段镜像）：
+       data.json            → settings（几乎不写）
+       playlists.json       → playlists + removedBuiltinIds（收藏 / 自建歌单）
+       recent.json          → recent（最近打开 / 投影历史，高频写盘）
+       whiteboardIndex.json → whiteboardIndex（白板合订本「编号 → 页码」缓存）
+     首次加载若独立文件不存在，从旧 data.json 一次性迁移，之后各走各的文件。 */
   allData() {
-    return { settings: this.settings, playlists: this.playlists, recent: this.recent, removedBuiltinIds: this.removedBuiltinIds, whiteboardIndex: this.whiteboardIndex || {} };
+    return { settings: this.settings };
   }
-  async saveAll() { await this.saveData(this.allData()); }
+  _extDataPayload() { return this.allData(); }
+  _dataText() { return JSON.stringify(this.allData()); }
+  _playlistsText() {
+    return JSON.stringify({ playlists: this.playlists || [], removedBuiltinIds: this.removedBuiltinIds || [] });
+  }
+  _recentText() {
+    return JSON.stringify({ recent: this.recent || [] });
+  }
+  _whiteboardText() {
+    return JSON.stringify({ whiteboardIndex: this.whiteboardIndex || {} });
+  }
+
+  async _loadWhiteboardIndex(data) {
+    const rel = (await this.getPluginRel()) + '/whiteboardIndex.json';
+    const ad = this.app && this.app.vault && this.app.vault.adapter;
+    let obj = null;
+    if (ad && typeof ad.read === 'function') {
+      try { obj = JSON.parse(await ad.read(rel)); } catch (e) { obj = null; }
+    }
+    const idx = obj && obj.whiteboardIndex;
+    if (idx && typeof idx === 'object' && !Array.isArray(idx)) {
+      this.whiteboardIndex = idx;
+      this._lastWhiteboardText = this._whiteboardText();
+      return true;
+    }
+    const legacy = data && data.whiteboardIndex;
+    this.whiteboardIndex = (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) ? legacy : {};
+    this._lastWhiteboardText = this._whiteboardText();
+    try { return await this._writeWhiteboardFile(true); } catch (e) {
+      console.warn('[Hymns] 迁移白板索引文件失败', e);
+      return false;   // 迁移失败：不清 data.json 旧字段，留作下次重试的兜底
+    }
+  }
+
+  async _loadPlaylists(data) {
+    const rel = (await this.getPluginRel()) + '/playlists.json';
+    const ad = this.app && this.app.vault && this.app.vault.adapter;
+    let obj = null;
+    if (ad && typeof ad.read === 'function') {
+      try { obj = JSON.parse(await ad.read(rel)); } catch (e) { obj = null; }
+    }
+    if (obj && Array.isArray(obj.playlists)) {
+      this.playlists = obj.playlists;
+      this.removedBuiltinIds = Array.isArray(obj.removedBuiltinIds) ? obj.removedBuiltinIds : [];
+      this._lastPlaylistsText = this._playlistsText();
+      return true;
+    }
+    this.playlists = (data && Array.isArray(data.playlists)) ? data.playlists : [];
+    this.removedBuiltinIds = (data && Array.isArray(data.removedBuiltinIds)) ? data.removedBuiltinIds : [];
+    this._lastPlaylistsText = this._playlistsText();
+    try { return await this._writePlaylistsFile(true); } catch (e) {
+      console.warn('[Hymns] 迁移歌单文件失败', e);
+      return false;   // 迁移失败：不清 data.json 旧字段，留作下次重试的兜底
+    }
+  }
+
+  async _loadRecent(data) {
+    const rel = (await this.getPluginRel()) + '/recent.json';
+    const ad = this.app && this.app.vault && this.app.vault.adapter;
+    let obj = null;
+    if (ad && typeof ad.read === 'function') {
+      try { obj = JSON.parse(await ad.read(rel)); } catch (e) { obj = null; }
+    }
+    const limit = clampRecentLimit(this.settings.recentLimit);
+    if (obj && Array.isArray(obj.recent)) {
+      this.recent = obj.recent.slice(0, limit);
+      this._lastRecentText = this._recentText();
+      if (this.recent.length !== obj.recent.length) {
+        try { return await this._writeRecentFile(true); } catch (e) { return false; }
+      }
+      return true;
+    }
+    this.recent = ((data && Array.isArray(data.recent)) ? data.recent : []).slice(0, limit);
+    this._lastRecentText = this._recentText();
+    try { return await this._writeRecentFile(true); } catch (e) {
+      console.warn('[Hymns] 迁移历史文件失败', e);
+      return false;   // 迁移失败：不清 data.json 旧字段，留作下次重试的兜底
+    }
+  }
+
+  async _writePlaylistsFile(force) {
+    const text = this._playlistsText();
+    if (!force && text === this._lastPlaylistsText) return false;
+    const rel = (await this.getPluginRel()) + '/playlists.json';
+    await this.app.vault.adapter.write(rel, text);
+    this._lastPlaylistsText = text;
+    try { await this._markSelfExtWrite('playlists'); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  async _writeRecentFile(force) {
+    const text = this._recentText();
+    if (!force && text === this._lastRecentText) return false;
+    const rel = (await this.getPluginRel()) + '/recent.json';
+    await this.app.vault.adapter.write(rel, text);
+    this._lastRecentText = text;
+    try { await this._markSelfExtWrite('recent'); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  async _writeDataFile(force) {
+    const text = this._dataText();
+    if (!force && text === this._lastDataText) return false;
+    await this.saveData(this.allData());
+    this._lastDataText = text;
+    try { await this._markSelfExtWrite('data'); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  async _writeWhiteboardFile(force) {
+    const text = this._whiteboardText();
+    if (!force && text === this._lastWhiteboardText) return false;
+    const rel = (await this.getPluginRel()) + '/whiteboardIndex.json';
+    await this.app.vault.adapter.write(rel, text);
+    this._lastWhiteboardText = text;
+    try { await this._markSelfExtWrite('whiteboard'); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  async saveAll() {
+    // 四份文件各自按内容比对：哪个真变了才写哪个，切歌写历史不再牵连其余三份
+    try { await this._writeDataFile(false); } catch (e) { console.warn('[Hymns] 保存设置文件失败', e); }
+    try { await this._writePlaylistsFile(false); } catch (e) { console.warn('[Hymns] 保存歌单文件失败', e); }
+    try { await this._writeRecentFile(false); } catch (e) { console.warn('[Hymns] 保存历史文件失败', e); }
+    try { await this._writeWhiteboardFile(false); } catch (e) { console.warn('[Hymns] 保存白板索引文件失败', e); }
+  }
+
+  /* ============ 外部变更自动重载（同步插件 / 另一台设备写入后免重启） ============
+     Remotely Save 等同步插件会把另一台设备的 data.json / playlists.json / recent.json /
+     whiteboardIndex.json / lyrics.json 以及新 PDF/MP3
+     直接写到本机磁盘；Obsidian 的 vault 事件不覆盖 .obsidian 目录，插件内存也不会
+     自动跟着变。这里用「vault 事件 + 低频 stat / 文件清单指纹」检测外部改动，
+     重载内存后刷新所有面板与投影，避免必须重启 Obsidian、也避免旧内存反向覆盖新歌单。 */
+  _initExtSyncState() {
+    this._extSync = {
+      busy: false, again: false,
+      lastDataStat: null, lastLyricsStat: null, lastPlaylistsStat: null, lastRecentStat: null, lastWhiteboardStat: null,
+      selfDataStat: null, selfLyricsStat: null, selfPlaylistsStat: null, selfRecentStat: null, selfWhiteboardStat: null,
+      selfDataWriteAt: 0, selfLyricsWriteAt: 0, selfPlaylistsWriteAt: 0, selfRecentWriteAt: 0, selfWhiteboardWriteAt: 0,
+      lastDataRaw: null, lastLyricsRaw: null, lastPlaylistsRaw: null, lastRecentRaw: null, lastWhiteboardRaw: null,
+      mediaDirty: false, mediaTimer: null, mediaSignature: null,
+      lastMediaCheckAt: 0, baselineReady: false,
+    };
+  }
+
+  async installExternalSyncWatcher() {
+    const S = this._extSync;
+    if (!S || S.baselineReady) return;
+    await this._extSyncBaseline();
+    S.baselineReady = true;
+    if (this._unloaded) return;
+    const self = this;
+    // 低频轮询：3.5 秒查一次配置指纹，每 3 轮顺带比对一次诗歌文件清单
+    this.registerInterval(setInterval(() => {
+      if (self._unloaded) return;
+      self.checkExternalSync().catch(() => { /* ignore */ });
+    }, 3500));
+    // 从后台切回前台时立刻对一次账（同步往往在后台完成）
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      this._onExtSyncVisible = () => {
+        if (self._unloaded || document.hidden) return;
+        self.checkExternalSync().catch(() => { /* ignore */ });
+      };
+      document.addEventListener('visibilitychange', this._onExtSyncVisible);
+      this.register(() => {
+        try { document.removeEventListener('visibilitychange', self._onExtSyncVisible); } catch (e) { /* ignore */ }
+        self._onExtSyncVisible = null;
+      });
+    }
+    // PDF / MP3 新增、删除、重命名：防抖后重建索引（同步插件写 vault 内文件会触发这些事件）
+    const onMedia = (file) => {
+      if (self._unloaded || !file || !file.path) return;
+      const p = String(file.path).toLowerCase();
+      if (!p.endsWith('.pdf') && !p.endsWith('.mp3')) return;
+      S.mediaDirty = true;
+      if (S.mediaTimer) clearTimeout(S.mediaTimer);
+      S.mediaTimer = setTimeout(() => {
+        S.mediaTimer = null;
+        if (self._unloaded) return;
+        self.checkExternalSync(true).catch(() => { /* ignore */ });
+      }, 1200);
+    };
+    if (this.app && this.app.vault && typeof this.app.vault.on === 'function') {
+      this.registerEvent(this.app.vault.on('create', onMedia));
+      this.registerEvent(this.app.vault.on('delete', onMedia));
+      this.registerEvent(this.app.vault.on('rename', onMedia));
+    }
+    this.register(() => { if (S.mediaTimer) { clearTimeout(S.mediaTimer); S.mediaTimer = null; } });
+  }
+
+  async _extSyncBaseline() {
+    const S = this._extSync;
+    const rel = await this.getPluginRel();
+    S.lastDataStat = await this._extStat(rel + '/data.json');
+    S.lastLyricsStat = await this._extStat(rel + '/lyrics.json');
+    S.lastPlaylistsStat = await this._extStat(rel + '/playlists.json');
+    try { S.lastPlaylistsRaw = await this.app.vault.adapter.read(rel + '/playlists.json'); }
+    catch (e) { S.lastPlaylistsRaw = null; }
+    S.lastRecentStat = await this._extStat(rel + '/recent.json');
+    try { S.lastRecentRaw = await this.app.vault.adapter.read(rel + '/recent.json'); }
+    catch (e) { S.lastRecentRaw = null; }
+    S.lastWhiteboardStat = await this._extStat(rel + '/whiteboardIndex.json');
+    try { S.lastWhiteboardRaw = await this.app.vault.adapter.read(rel + '/whiteboardIndex.json'); }
+    catch (e) { S.lastWhiteboardRaw = null; }
+    S.mediaSignature = await this._extMediaSignature();
+    S.lastMediaCheckAt = Date.now();
+  }
+
+  async _extStat(rel) {
+    const ad = this.app && this.app.vault && this.app.vault.adapter;
+    if (!ad || typeof ad.stat !== 'function' || !rel) return null;
+    try {
+      const s = await ad.stat(rel);
+      if (!s) return null;
+      return String(s.mtime || 0) + ':' + String(s.size || 0);
+    } catch (e) { return null; }
+  }
+
+  async _markSelfExtWrite(kind) {
+    const S = this._extSync;
+    if (!S) return;
+    const file = kind === 'lyrics' ? 'lyrics.json'
+      : (kind === 'playlists' ? 'playlists.json'
+      : (kind === 'recent' ? 'recent.json'
+      : (kind === 'whiteboard' ? 'whiteboardIndex.json' : 'data.json')));
+    const rel = (await this.getPluginRel()) + '/' + file;
+    const fp = await this._extStat(rel);
+    let raw = null;
+    try { raw = await this.app.vault.adapter.read(rel); } catch (e) { /* ignore */ }
+    if (kind === 'lyrics') {
+      S.selfLyricsStat = fp; S.lastLyricsStat = fp; S.selfLyricsWriteAt = Date.now(); S.lastLyricsRaw = raw;
+    } else if (kind === 'playlists') {
+      S.selfPlaylistsStat = fp; S.lastPlaylistsStat = fp; S.selfPlaylistsWriteAt = Date.now(); S.lastPlaylistsRaw = raw;
+    } else if (kind === 'recent') {
+      S.selfRecentStat = fp; S.lastRecentStat = fp; S.selfRecentWriteAt = Date.now(); S.lastRecentRaw = raw;
+    } else if (kind === 'whiteboard') {
+      S.selfWhiteboardStat = fp; S.lastWhiteboardStat = fp; S.selfWhiteboardWriteAt = Date.now(); S.lastWhiteboardRaw = raw;
+    } else {
+      S.selfDataStat = fp; S.lastDataStat = fp; S.selfDataWriteAt = Date.now(); S.lastDataRaw = raw;
+    }
+  }
+
+  /* 文件清单指纹：只统计受当前设置影响的 PDF/MP3（路径 + 大小），同名替换也能检出 */
+  async _extMediaSignature() {
+    const files = this.app && this.app.vault && typeof this.app.vault.getFiles === 'function'
+      ? this.app.vault.getFiles() : null;
+    if (!files) return null;
+    const pdfRoot = normalize(this.settings && this.settings.pdfFolder).toLowerCase();
+    const mp3Root = normalize(this.settings && this.settings.mp3Folder).toLowerCase();
+    const parts = [];
+    for (const f of files) {
+      const p = normalize(f.path || '').toLowerCase();
+      const isPdf = p.endsWith('.pdf') && inFolder(p, pdfRoot);
+      const isMp3 = p.endsWith('.mp3') && inFolder(p, mp3Root);
+      if (!isPdf && !isMp3) continue;
+      parts.push(p + '|' + ((f.stat && f.stat.size) || 0));
+    }
+    parts.sort();
+    const text = parts.join('\n');
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return parts.length + ':' + (h >>> 0).toString(16);
+  }
+
+  async checkExternalSync(forceMedia) {
+    const S = this._extSync;
+    if (!S || !S.baselineReady || this._unloaded) return;
+    if (S.busy) { S.again = true; return; }
+    S.busy = true;
+    let changed = false;
+    try {
+      if (await this._extReloadPlaylistsIfChanged()) changed = true;
+      if (await this._extReloadRecentIfChanged()) changed = true;
+      if (await this._extReloadDataIfChanged()) changed = true;
+      if (await this._extReloadWhiteboardIfChanged()) changed = true;
+      if (await this._extReloadLyricsIfChanged()) changed = true;
+      if (await this._extReloadMediaIfChanged(!!forceMedia)) changed = true;
+      if (changed) this._extRefreshUi();
+    } finally {
+      S.busy = false;
+      if (S.again && !this._unloaded) {
+        S.again = false;
+        this.checkExternalSync().catch(() => { /* ignore */ });
+      }
+    }
+  }
+
+  async _extReloadPlaylistsIfChanged() {
+    const S = this._extSync;
+    const rel = (await this.getPluginRel()) + '/playlists.json';
+    const ad = this.app && this.app.vault && this.app.vault.adapter;
+    if (!ad || typeof ad.read !== 'function') return false;
+    const fp = await this._extStat(rel);
+    if (!fp || fp === S.lastPlaylistsStat) return false;
+    if (fp === S.selfPlaylistsStat && (Date.now() - S.selfPlaylistsWriteAt) < 10000) {
+      S.lastPlaylistsStat = fp; return false;
+    }
+    const prevFp = S.lastPlaylistsStat;
+    S.lastPlaylistsStat = fp;
+    let raw;
+    try { raw = await ad.read(rel); } catch (e) { S.lastPlaylistsStat = prevFp; return false; }
+    if (raw === S.lastPlaylistsRaw) return false;
+    let obj;
+    try { obj = JSON.parse(raw); } catch (e) {
+      S.lastPlaylistsStat = prevFp;
+      console.warn('[Hymns] 外部 playlists.json 尚未写完，稍后重试', e && e.message ? e.message : e);
+      return false;
+    }
+    if (!obj || typeof obj !== 'object' || !Array.isArray(obj.playlists)) { S.lastPlaylistsStat = prevFp; return false; }
+    S.lastPlaylistsRaw = raw;
+    return this._applyExternalPlaylists(obj);
+  }
+
+  _applyExternalPlaylists(obj) {
+    const before = this._extStable({ playlists: this.playlists, removedBuiltinIds: this.removedBuiltinIds });
+    const nextPlaylists = Array.isArray(obj.playlists) ? obj.playlists : [];
+    const nextRemoved = Array.isArray(obj.removedBuiltinIds) ? obj.removedBuiltinIds : [];
+    if (this._extStable({ playlists: nextPlaylists, removedBuiltinIds: nextRemoved }) === before) return false;
+    this.playlists = nextPlaylists;
+    this.removedBuiltinIds = nextRemoved;
+    this._lastPlaylistsText = this._playlistsText();
+    return true;
+  }
+
+  async _extReloadRecentIfChanged() {
+    const S = this._extSync;
+    const rel = (await this.getPluginRel()) + '/recent.json';
+    const ad = this.app && this.app.vault && this.app.vault.adapter;
+    if (!ad || typeof ad.read !== 'function') return false;
+    const fp = await this._extStat(rel);
+    if (!fp || fp === S.lastRecentStat) return false;
+    if (fp === S.selfRecentStat && (Date.now() - S.selfRecentWriteAt) < 10000) {
+      S.lastRecentStat = fp; return false;
+    }
+    const prevFp = S.lastRecentStat;
+    S.lastRecentStat = fp;
+    let raw;
+    try { raw = await ad.read(rel); } catch (e) { S.lastRecentStat = prevFp; return false; }
+    if (raw === S.lastRecentRaw) return false;
+    let obj;
+    try { obj = JSON.parse(raw); } catch (e) {
+      S.lastRecentStat = prevFp;
+      console.warn('[Hymns] 外部 recent.json 尚未写完，稍后重试', e && e.message ? e.message : e);
+      return false;
+    }
+    if (!obj || typeof obj !== 'object' || !Array.isArray(obj.recent)) { S.lastRecentStat = prevFp; return false; }
+    S.lastRecentRaw = raw;
+    return this._applyExternalRecent(obj);
+  }
+
+  _applyExternalRecent(obj) {
+    const next = obj.recent.slice(0, clampRecentLimit(this.settings.recentLimit));
+    if (this._extStable(next) === this._extStable(this.recent)) return false;
+    this.recent = next;
+    this._lastRecentText = this._recentText();
+    try { this.syncProjectionHistory(); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  async _extReloadDataIfChanged() {
+    const S = this._extSync;
+    const rel = (await this.getPluginRel()) + '/data.json';
+    const ad = this.app && this.app.vault && this.app.vault.adapter;
+    if (!ad || typeof ad.read !== 'function') return false;
+    const fp = await this._extStat(rel);
+    if (!fp || fp === S.lastDataStat) return false;
+    // 自身写入的回声：不重载，只更新基线
+    if (fp === S.selfDataStat && (Date.now() - S.selfDataWriteAt) < 10000) {
+      S.lastDataStat = fp; return false;
+    }
+    const prevFp = S.lastDataStat;
+    S.lastDataStat = fp;
+    let raw;
+    try { raw = await ad.read(rel); } catch (e) { S.lastDataStat = prevFp; return false; }
+    if (raw === S.lastDataRaw) return false;   // 仅 mtime 变化、内容一致
+    let obj;
+    try { obj = JSON.parse(raw); } catch (e) {
+      S.lastDataStat = prevFp;   // 下一轮继续尝试，保留旧内存
+      console.warn('[Hymns] 外部 data.json 尚未写完，稍后重试', e && e.message ? e.message : e);
+      return false;
+    }
+    if (!obj || typeof obj !== 'object') { S.lastDataStat = prevFp; return false; }
+    S.lastDataRaw = raw;
+    return this._applyExternalData(obj);
+  }
+
+  async _extReloadWhiteboardIfChanged() {
+    const S = this._extSync;
+    const rel = (await this.getPluginRel()) + '/whiteboardIndex.json';
+    const ad = this.app && this.app.vault && this.app.vault.adapter;
+    if (!ad || typeof ad.read !== 'function') return false;
+    const fp = await this._extStat(rel);
+    if (!fp || fp === S.lastWhiteboardStat) return false;
+    if (fp === S.selfWhiteboardStat && (Date.now() - S.selfWhiteboardWriteAt) < 10000) {
+      S.lastWhiteboardStat = fp; return false;
+    }
+    const prevFp = S.lastWhiteboardStat;
+    S.lastWhiteboardStat = fp;
+    let raw;
+    try { raw = await ad.read(rel); } catch (e) { S.lastWhiteboardStat = prevFp; return false; }
+    if (raw === S.lastWhiteboardRaw) return false;
+    let obj;
+    try { obj = JSON.parse(raw); } catch (e) {
+      S.lastWhiteboardStat = prevFp;
+      console.warn('[Hymns] 外部 whiteboardIndex.json 尚未写完，稍后重试', e && e.message ? e.message : e);
+      return false;
+    }
+    const idx = obj && obj.whiteboardIndex;
+    if (!idx || typeof idx !== 'object' || Array.isArray(idx)) { S.lastWhiteboardStat = prevFp; return false; }
+    S.lastWhiteboardRaw = raw;
+    return this._applyExternalWhiteboard(idx);
+  }
+
+  _applyExternalWhiteboard(idx) {
+    if (this._extStable(idx) === this._extStable(this.whiteboardIndex || {})) return false;
+    this.whiteboardIndex = idx;
+    this._lastWhiteboardText = this._whiteboardText();
+    return true;
+  }
+
+  async _extReloadLyricsIfChanged() {
+    const S = this._extSync;
+    const rel = (await this.getPluginRel()) + '/lyrics.json';
+    const ad = this.app && this.app.vault && this.app.vault.adapter;
+    if (!ad || typeof ad.read !== 'function') return false;
+    const fp = await this._extStat(rel);
+    if (!fp || fp === S.lastLyricsStat) return false;
+    if (fp === S.selfLyricsStat && (Date.now() - S.selfLyricsWriteAt) < 10000) {
+      S.lastLyricsStat = fp; return false;
+    }
+    const prevFp = S.lastLyricsStat;
+    S.lastLyricsStat = fp;
+    let raw;
+    try { raw = await ad.read(rel); } catch (e) { S.lastLyricsStat = prevFp; return false; }
+    if (raw === S.lastLyricsRaw) return false;
+    let obj;
+    try { obj = JSON.parse(raw); } catch (e) { S.lastLyricsStat = prevFp; return false; }
+    if (!obj || typeof obj !== 'object' || !Object.keys(obj).length) { S.lastLyricsStat = prevFp; return false; }
+    S.lastLyricsRaw = raw;
+    this.lyrics = obj;
+    this._lyricsErr = '';
+    this.applyLyricsTitles();
+    return true;
+  }
+
+  _extStable(v) {
+    if (Array.isArray(v)) return '[' + v.map((x) => this._extStable(x)).join(',') + ']';
+    if (v && typeof v === 'object') {
+      return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + this._extStable(v[k])).join(',') + '}';
+    }
+    return JSON.stringify(v) === undefined ? 'null' : JSON.stringify(v);
+  }
+
+  /* data.json 只负责 settings；歌单、历史与白板索引各有独立文件，互不回填 */
+  _applyExternalData(obj) {
+    const before = this._extStable(this._extDataPayload());
+    const beforeFolders = [this.settings.pdfFolder, this.settings.mp3Folder, this.settings.whiteboardFolder].join('|');
+    this.settings = this.normalizeSettings(obj.settings || {});
+    this._lastDataText = this._dataText();
+    if (this._extStable(this._extDataPayload()) === before) return false;
+    // 另一台设备改了扫描目录 → 索引也要跟着重扫
+    if (beforeFolders !== [this.settings.pdfFolder, this.settings.mp3Folder, this.settings.whiteboardFolder].join('|')) {
+      this._extSync.mediaDirty = true;
+    }
+    try { this.syncProjectionHistory(); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  async _extReloadMediaIfChanged(forceMedia) {
+    const S = this._extSync;
+    const now = Date.now();
+    const sig = await this._extMediaSignature();
+    const periodic = (now - S.lastMediaCheckAt) >= 10500;
+    const dirty = forceMedia || S.mediaDirty || (periodic && sig !== S.mediaSignature);
+    if (periodic) { S.lastMediaCheckAt = now; S.mediaSignature = sig; }
+    S.mediaDirty = false;
+    if (!dirty) return false;
+    const beforeUids = this.hymnByUid ? new Set(this.hymnByUid.keys()) : new Set();
+    await this.buildIndex();
+    S.mediaSignature = sig !== null ? sig : await this._extMediaSignature();
+    // 仅当「新增诗歌」在歌词索引里缺失时才增量补齐，避免无歌词 PDF 反复触发全量扫描
+    const needLyrics = this.hymns.some((h) => !beforeUids.has(h.uid) && !(this.lyrics && this.lyrics[h.uid]));
+    if (needLyrics) await this.rebuildLyrics(false, true);
+    return true;
+  }
+
+  _extRefreshUi() {
+    this.refreshAllViews(true);
+    const p = this._projection;
+    if (p && !p._closed && typeof p.refreshOpenPanel === 'function') {
+      try { p.refreshOpenPanel(); } catch (e) { /* ignore */ }
+    }
+  }
 
   /* ===== 投影通告：与 Bible search and reader 共用同一份 md ===== */
   noticeFolder() { return normalizeNoticeFolder(this.settings && this.settings.noticeFolder); }
@@ -10806,7 +11492,7 @@ class HymnsPlugin extends Plugin {
       this._onNoticeVault = null;
     }
   }
-  /* 保存设置（连同歌单等一并写入同一份 data.json）。
+  /* 保存设置（设置、歌单、历史分文件落盘，各自独立）。
      自动更新流程多处调用 saveSettings()，此前该方法缺失，导致
      checkForUpdate() 在联网前即抛「this.saveSettings is not a function」，
      手动/启动检查更新全部失败——此处补齐。 */
@@ -11032,7 +11718,7 @@ class HymnsPlugin extends Plugin {
       const rec = await this.readWhiteboardIndex(src, L);
       if (rec && Object.keys(rec.map).length) {
         this.whiteboardIndex[L] = rec;
-        try { await this.saveAll(); } catch (e5) { /* ignore */ }
+        try { await this._writeWhiteboardFile(false); } catch (e5) { /* ignore */ }
         return rec;
       }
     }
@@ -11109,7 +11795,7 @@ class HymnsPlugin extends Plugin {
 
   async rebuildWhiteboardIndex() {
     this.whiteboardIndex = {};
-    try { await this.saveAll(); } catch (e) { /* ignore */ }
+    try { await this._writeWhiteboardFile(true); } catch (e) { /* ignore */ }
   }
 
   /* 生成「只含这一首那几页」的 PDF，落到「这本合订本所在目录 / 单页」子目录。
@@ -11326,6 +12012,7 @@ class HymnsPlugin extends Plugin {
       // 静默且无变化：避免每次启动都重写 3.8MB 的 lyrics.json（Obsidian Sync / 备份用户尤需避免）
       if (!silent || changed) {
         await this.app.vault.adapter.write(rel + '/lyrics.json', JSON.stringify(result));
+        try { await this._markSelfExtWrite('lyrics'); } catch (e) { /* ignore */ }
         // 把失败详情落盘，便于排查（没有失败时也写一份空报告）
         try {
           await this.app.vault.adapter.write(rel + '/lyrics-failures.json', JSON.stringify({
@@ -12008,7 +12695,7 @@ class HymnsPlugin extends Plugin {
     this.saveAll();
   }
 
-  /* 「最近打开」（recent，持久化在 data.json）就是诗歌投影的历史记录。
+  /* 「最近打开」（recent，持久化在 recent.json）就是诗歌投影的历史记录。
      这里按面板显示顺序解析（最新在前），_projHistory[0] 就是「最近打开」第一行，
      游标下标与面板行号一一对应：「上一首」+1 沿面板往下看更早打开过的，
      「下一首」-1 回到面板上方更近期的一首。再把游标对齐到当前投影的那一首。

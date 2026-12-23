@@ -272,6 +272,10 @@ button.hymns-icon-btn.hymns-icon-btn.hymns-random-btn:hover { color: var(--inter
   overflow-y: auto;
   scrollbar-gutter: stable;
   padding: 6px;
+  /* 横向手势由 JS 自己处理翻页，不交给浏览器的侧滑/边缘返回；
+     纵向滚动链也 containment 在本列表里，到顶/到底时不会把侧栏带出来 */
+  touch-action: pan-y;
+  overscroll-behavior: contain;
 }
 
 .hymns-section-title {

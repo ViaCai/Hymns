@@ -9,6 +9,7 @@
 ## 功能
 
 - **启用即在侧边栏**：插件一开启就自动生成诗歌面板，不用再点功能区图标；设置里可以关掉，也不会顶掉 Bible 的面板。
+- **多设备同步不用重启**：用 Remotely Save 等同步插件把新诗歌（PDF / MP3）、歌词、自建歌单或最近打开同步到这台设备后，插件会自动发现并读取，不用重启 Obsidian；歌单、最近打开、白板索引与设置分开保存，平时切歌不会再盖掉另一台设备新建的歌单。
 - **实时搜索**：按编号或关键词即时过滤，分组展示（大本诗歌 / 补充诗歌 / 唱诗人 / 新歌颂咏 / 儿童诗歌 / 青年诗歌 / 特会诗歌 / 其他）。
 - **PDF 预览**：单击诗歌在侧边栏查看；双击诗歌、预览时按 `]`，或点预览工具栏的「在新标签打开 PDF」，都会用系统自带的 PDF 阅读器在新标签页打开。
 - **右上角按钮，三种打开方式**：点一下会列出「窗口投影 / 全屏投影 / 标签页面板」。按 `[` 是诗歌标签页的开关：按一下切过去、再按一下关掉；切回来时正在看的诗歌和搜索内容都保留（最多只开一个，不用先打开侧边栏）。
@@ -25,11 +26,12 @@
   - 万一某台电脑复制不了，会自动打开这个文件所在的文件夹并选中它，按 `Ctrl+C` 就能复制；同时也会把文件的完整路径复制好。
 - **长按定位**：搜索结果里长按一首诗歌，跳到它在分类中的位置；搜索框右侧出现返回按钮，点击回到原搜索界面（位置保留），重新输入检索则自动消失。
 - **PDF 滑动切歌**：侧边栏预览 PDF 时左右滑动（或鼠标拖拽）即可切到上一首 / 下一首。
+- **诗歌列表翻页**：在诗歌列表里左右滑（或鼠标横拖）切换到上一页 / 下一页；滚到页尾继续向下滚、或到顶继续向上滚，会自动翻到相邻页。
 - **投影**：Obsidian 一启动就能按 `P` 开诗歌窗口投影、按 `O` 开诗歌全屏投影，不用先打开诗歌面板；也可以点右上角按钮选。没在预览诗歌时照样能打开，画面会提示怎么选一首。打开后再按同一个键就关闭，按另一个键则在两种投影间切换；无论当前是什么状态，`P` 恒窗口、`O` 恒全屏。
   - 切模式：点左上角模式按钮，可选「诗歌全屏 / 诗歌窗口」，或切到经文的逐节 / 并列 / 混合投影；没装 Bible Search and Reader 时经文项会置灰说明。点当前模式只收起菜单，不会关掉投影。
   - 翻页 / 换诗歌：`↑` `↓` 翻节（PageUp / PageDown、鼠标滚轮同样），`Home` / `End` 跳首末页；`←` `→`（及左右滑动）在**你点进来的那份列表**里换上一首 / 下一首——从搜索结果点进的就在这批结果里翻，从播放列表 / 诗歌选择面板点进的就在该列表里翻，没设来源时按「最近打开」走。滑动方向：**从右往左＝下一首，从左往右＝上一首**（鼠标横拖同效）。方向：历史记录从上往下是上一首，搜索结果 / 播放列表 / 诗歌列表从上往下是下一首。
   - **最近打开＝投影历史**：投影里打开过的诗歌与侧边栏的「最近打开」是同一份记录，会写进插件数据、重启 Obsidian 后仍在；默认保留 50 首，可在「设置 → Hymns → 最近打开记录数」改成 1–200（调小会立即裁剪旧记录）。在侧边栏预览或播放过的诗歌，投影里按 `←` `→` 也能翻到。在「最近打开 / 历史」里点一首只是回看，不会把它顶到最上、也不刷新面板位置；只有从搜索、列表或别处播放它时，顺序与位置才会更新。
-  - 找诗歌：点顶部放大镜（或按 `Enter`）展开搜索框，输入编号 / 歌名 / 歌词，点候选直接切，选完自动收起；**轻点画面中间**可随时收起 / 唤出顶部控件（点左右两侧、上下滑动、翻节按钮都不会把控件叫出来）。**搜索框展开时顶栏始终只占一行**：位置够就与右侧按钮同排，不够就把按钮临时收起来、让输入框独占剩余宽度，绝不把按钮挤到第二行把浮层撑高。**长按放大镜（或长按 `Enter` 确定键）打开「诗歌选择」面板**——左边选诗歌分类，右边按首数分组（0＝1–99、1＝100–199 …… S＝附录），再点分组看该组诗歌；↑ ↓ 选择、`→` 确认并投出、`←` 逐级返回，关掉再开仍停在原处，重启 Obsidian 才回默认。**手机上按确定键（外接键盘 / 蓝牙遥控器 / 翻页笔）同样展开搜索框，按住不放约 0.7 秒才打开「诗歌选择」面板**；若遥控器按住时不发重复按键，长按放大镜即可。
+  - 找诗歌：点顶部放大镜（或按 `Enter`）展开搜索框，输入编号 / 歌名 / 歌词，点候选直接切，选完自动收起；**轻点画面中间**可随时收起 / 唤出顶部控件（点左右两侧、上下滑动、翻节按钮都不会把控件叫出来）。**搜索框展开时顶栏始终只占一行**：位置够就与右侧按钮同排，不够就把按钮临时收起来、让输入框独占剩余宽度，绝不把按钮挤到第二行把浮层撑高。**长按放大镜（或长按 `Enter` 确定键）打开「诗歌选择」面板**——左边选诗歌分类，右边按首数分组（0＝1–99、1＝100–199 …… S＝附录），再点分组看该组诗歌；↑ ↓ 选择、`→` 确认并投出、`←` 逐级返回，关掉再开仍停在原处，重启 Obsidian 才回默认。**手机上按确定键（外接键盘 / 蓝牙遥控器 / 翻页笔）同样展开搜索框，按住不放约 0.7 秒才打开「诗歌选择」面板**；若遥控器按住时不发重复按键，长按放大镜即可。**手机 / 平板用软键盘打完字再按一下确定键，即可收起输入法**，搜索词和结果都保留；投影里按确定键也只收键盘、不切歌。
   - **历史记录 / 播放列表按钮**：播放 ▶ 与 ⛶ 之间多了两个按钮。点「🕘 最近打开」看完整记录（正在投影的那首会高亮），点任意一条立即投影；点「🎵 播放列表」先选一张列表（含「当前播放列表（实时）」），再点列表里的诗歌投影，不会改动当前播放列表。两个面板都在投影层内，整屏时也看得见；列表可用**鼠标滚轮滚动**，也能用 `↑` `↓` / `PageUp` `PageDown` 移动高亮、`Home` / `End` 跳首尾、`Enter`（确定键）直接选中当前诗歌。点过的那首再回来看会被标出来，方便接着看下一首。面板打开期间其它投影快捷键一律让行；`Esc` 先收面板，再按一次才关投影。
   - **诗歌选择面板**：上面那两个按钮之外的第三个入口——**长按放大镜（或长按 `Enter`）**打开。左边选诗歌分类，右边按首数分组（0＝1–99、1＝100–199 …… S＝附录），点分组看该组诗歌，`←` 逐级返回。这个面板里 `↑` `↓` 选择、`→` 确认并投出、`←` 返回，**按确定键不会确认**（避免误投）；点回搜索区时面板自动收起。左栏对齐搜索框左侧，重开停在原处，重启 Obsidian 才回默认。
   - 与经文投影互切：搭配「Bible Search and Reader」5.2.0 或更新版时，按 `Q` / `W` / `E` 切到经文投影，再按 `O` / `P` 回来，原来那首诗歌连第几节都还在；从诗歌全屏切过去仍是经文全屏，从诗歌窗口切过去仍是经文窗口，连续来回切换也不会串状态。
@@ -93,7 +95,7 @@
 ## 设置
 
 - **PDF 文件夹 / MP3 文件夹**：留空 = 扫描整个仓库。诗歌靠文件名编号识别（如 `D116`、`E836（补充版）`）。
-- **重建索引 / 歌词索引**：改了文件夹或新增诗歌后重建。
+- **重建索引 / 歌词索引**：改了文件夹或手动放入诗歌后可重建；通过同步插件传来的新诗歌通常会自动识别，无需手动重建。
 - **更新**：自动检查更新开关、立即检查更新、查看当前版本说明、查看历史更新。
 
 ## 发布（提交 Obsidian 官方插件市场）
@@ -172,8 +174,8 @@ Via BRAT: add `ViaCai/Hymns` in the BRAT plugin and let it install the latest re
 4. Open the Hymns view from the ribbon, then search, preview the PDF and play the MP3. In the **sidebar**, click the icon at the far right of the panel title bar to open a second, full-size Hymns panel in a new tab (the button is not shown inside the tab itself). The tab switches between a two-column layout and the single-column sidebar layout according to the window width (phone landscape is usually two-column, portrait single-column). In two-column mode the left column holds the list / search results / PDF preview; the right column runs top to bottom: "Recently opened" & "Playlists" → the search bar (while browsing) or the preview buttons (while previewing a PDF) → the MP3 player.
 5. **Copy a link or embed to your note** — on any hymn, open the "more" (⋯) menu and copy a wiki link or an embed for its PDF or MP3, e.g. `[[D116.pdf]]` or `![[D116.pdf]]` (and the same for MP3). Paste them straight into any note.
 6. **Long-press to locate** — long-press a hymn in the search results to jump to its position in the category list; a back button appears next to the search box to return to the original search view (previous position kept). Typing a new search dismisses the button.
-7. **Swipe in the PDF preview** — swipe left/right (or drag with the mouse) in the sidebar PDF preview to go to the previous / next hymn. Vertical scrolling is unaffected.
-8. **Replace or add your own PDF/MP3** — if you have better audio or scanned PDFs, just replace the existing files or drop in new ones following the same naming rule. The plugin re-indexes on the next startup, or you can trigger it with **Rebuild index** in the settings.
+7. **Swipe in the PDF preview** — swipe left/right (or drag with the mouse) in the sidebar PDF preview to go to the previous / next hymn. Vertical scrolling is unaffected. In the **hymn list** itself, swipe left/right (or drag with the mouse) to flip pages, and keep scrolling past the bottom / top of a page to move to the next / previous page. On phones and tablets, press the keyboard's confirm key after typing in the search box to dismiss the on-screen keyboard without clearing the query; in projection it only dismisses the keyboard and does not switch hymns.
+8. **Replace or add your own PDF/MP3** — if you have better audio or scanned PDFs, just replace the existing files or drop in new ones following the same naming rule. The plugin detects newly added, replaced or synced files automatically (no restart needed); you can also trigger it manually with **Rebuild index** in the settings.
 9. **Share or copy a file** — open the "more" (⋯) menu on any hymn and choose **Share PDF** / **Share MP3** (shown as **Copy PDF file** / **Copy MP3 file** on desktop).
     - On phones (Android / iOS) the system share sheet opens, so you can send the file straight to WeChat, QQ, etc.
     - On desktop there is no system share sheet, so the **file itself is copied to the clipboard** — just press `Ctrl+V` (⌘V) in the target app.
@@ -182,6 +184,8 @@ Via BRAT: add `ViaCai/Hymns` in the BRAT plugin and let it install the latest re
 10. **Quick insert in notes** — type `：：query：：` (or `::query::`) in a note and complete the closing colons to open the hymn picker. Queries work like the sidebar: number (`d340`), title or lyric keywords (`恩典`), and series prefixes (`d恩典`, or a bare `d` / `b` which pages by hymn numbers in hundreds: D001–D099, D100–D199…).
     - `↑` / `↓` move between hymns, `Space` toggles the focused hymn (or activates a focused button), `Tab` cycles the 全选 / 投影 / 取消 / 确认 buttons, `←` / `→` (or `PageUp` / `PageDown`) flip pages (`Esc` closes).
     - `Enter` inserts the PDF link, `Ctrl/⌘+Enter` embeds the PDF, `Shift+Enter` inserts the MP3 link, `Alt+Enter` embeds the MP3, `Ctrl/⌘+Alt+Enter` inserts the lyrics. The 「确认」 menu also offers 插入PDF / 嵌入PDF / 插入MP3 / 嵌入MP3 / 复制歌词; the 「投影」 menu offers window / fullscreen projection in the order you selected the hymns (use `←` / `→` while projecting to move through them). The `：：query：：` marker is kept when projection ends.
+
+11. **Multi-device sync** — playlists, recently opened history, settings and whiteboard index are stored separately, so changes synced from another device are picked up automatically without restarting Obsidian, and frequent history updates no longer overwrite playlists.
 
 ### Settings
 
