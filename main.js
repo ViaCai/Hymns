@@ -9035,7 +9035,7 @@ class HymnsView extends ItemView {
   }
 
   /* 原生菜单这次是否向上（按钮下方放不下）弹出：是则调用方先反序添加。
-     实测 iPhone 原生菜单：每项约 40pt、分隔约 14pt、上下留白约 16pt。
+     实测 iPhone 原生菜单：每项约 40pt、分隔约 12pt、上下留白约 10pt（10 项菜单约 446pt）。
      可用空间不够时系统会选空间更大的一侧，所以只有在「下方不够且上方比下方大」时才算向上。 */
   willNativeMenuOpenUpward(spec, evt) {
     if (!this.app || !this.app.isMobile) return false;
@@ -9046,8 +9046,8 @@ class HymnsView extends ItemView {
       const win = (doc && doc.defaultView) || window;
       const vh = (win && win.innerHeight) || (doc.documentElement && doc.documentElement.clientHeight) || 0;
       if (!vh) return false;
-      let menuH = 16;
-      for (const it of spec) menuH += it.sep ? 14 : 40;
+      let menuH = 10;
+      for (const it of spec) menuH += it.sep ? 12 : 40;
       let safeTop = 0, safeBottom = 0;
       try {
         const cs = win.getComputedStyle ? win.getComputedStyle(doc.body) : null;
