@@ -8050,7 +8050,9 @@ class HymnsView extends ItemView {
     this.openWhiteboardPdf(this.viewHymn);
   }
 
-  /* 查看白板 PDF：生成只含这一首那几页的文件，再在标签页打开，不打开整本合订本。 */
+  /* 查看白板 PDF：生成只含这一首那几页的文件，再在标签页打开，不打开整本合订本。
+     单例：和「在新标签打开 PDF」一样复用同一个白板标签页，换一首时只换文件，
+     不再每点一次就多出一个标签页。 */
   async openWhiteboardPdf(h) {
     if (!h) return;
     try {
@@ -8058,7 +8060,34 @@ class HymnsView extends ItemView {
       if (!rel) return;
       const f = this.app.vault.getAbstractFileByPath(rel);
       if (!(f instanceof TFile)) { new Notice('白板单页 PDF 生成后未能找到文件'); return; }
-      this.app.workspace.getLeaf(true).openFile(f);
+      const ws = this.app.workspace;
+      let leaf = this.plugin._whiteboardFileLeaf || null;
+      if (leaf) {
+        // 标签页可能已被用户关掉：确认它仍在 workspace 里，否则当作不存在
+        let alive = false;
+        try {
+          if (typeof ws.iterateAllLeaves === 'function') {
+            ws.iterateAllLeaves((l) => { if (l === leaf) alive = true; });
+          } else {
+            alive = !!(leaf.view && leaf.view._hymnsWhiteboardFileTab);
+          }
+        } catch (e) { alive = false; }
+        if (!alive) { this.plugin._whiteboardFileLeaf = null; leaf = null; }
+      }
+      if (leaf) {
+        try {
+          const cur = leaf.view && leaf.view.file;
+          if (!cur || cur.path !== f.path) await leaf.openFile(f);
+        } catch (e) { /* 换文件失败不阻断聚焦 */ }
+        try { ws.revealLeaf(leaf); } catch (e) { /* ignore */ }
+      } else {
+        leaf = this.plugin.makeHymnsTab();
+        if (!leaf) return;
+        await leaf.openFile(f);
+        try { ws.revealLeaf(leaf); } catch (e) { /* ignore */ }
+        this.plugin._whiteboardFileLeaf = leaf;
+        if (leaf.view) leaf.view._hymnsWhiteboardFileTab = true;   // 标记：这是“白板PDF”单例标签页
+      }
     } catch (e) {
       new Notice('打开白板 PDF 失败：' + (e && e.message ? e.message : e));
     }
@@ -8080,6 +8109,7 @@ class HymnsView extends ItemView {
     // ⚠️ async onClose 抛错会变成 rejected Promise，leaf.detach() 内部 await 它，
     //    进而让 Obsidian 的 disablePlugin 失败并弹「无法禁用插件」。这里必须整体兜住。
     try {
+      if (this._copyMenuClose) { try { this._copyMenuClose(); } catch (e) { /* ignore */ } }
       this.closeDropdown();
       this._audioToken = (this._audioToken || 0) + 1;        // 作废在途的音频读取
       if (this._audioUrl) { URL.revokeObjectURL(this._audioUrl); this._audioUrl = null; }
@@ -8932,49 +8962,137 @@ class HymnsView extends ItemView {
     return { source, list, index };
   }
 
-  /* 复制菜单（列表与查看器的“更多”按钮共用）：白板 + 投影 + 复制项 + 分享 */
-  showCopyMenu(h, evt, ctx) {
-    const nav = this.projectionNavContext(h, ctx);
-    const menu = new Menu();
+  /* 更多菜单条目清单（列表 / 播放列表 / 查看器同一份，顺序永远一致）：
+     白板 + 投影 + 复制项 + 分享。桌面端桌面菜单和移动端浮层菜单都从这里生成。 */
+  copyMenuSpec(h, nav) {
+    const mobile = !!this.app.isMobile;
+    const list = [];
+    const add = (title, icon, fn) => list.push({ title, icon: icon || '', fn });
+    const sep = () => list.push({ sep: true });
     // 最上面：白板诗歌（点开只显示这一首那几页，不是整本合订本）
-    menu.addItem((i) => i.setTitle('查看白板PDF').setIcon('file-text').onClick(() => this.openWhiteboardPdf(h)));
-    menu.addSeparator();
+    add('查看白板PDF', 'file-text', () => this.openWhiteboardPdf(h));
+    sep();
     // 投影：唱诗时最常用的动作
-    menu.addItem((i) => i.setTitle('窗口投影').setIcon('presentation')
-      .onClick(() => this.openProjection(h, false, { explicitMode: true, nav })));
-    if (!this.app.isMobile) {
+    add('窗口投影', 'presentation', () => this.openProjection(h, false, { explicitMode: true, nav }));
+    if (!mobile) {
       // 桌面端额外提供「全屏投影」：一步进整屏，省去再按 O
-      menu.addItem((i) => i.setTitle('全屏投影').setIcon('maximize')
-        .onClick(() => this.openProjection(h, true, { explicitMode: true, nav })));
+      add('全屏投影', 'maximize', () => this.openProjection(h, true, { explicitMode: true, nav }));
     }
-    menu.addSeparator();
-    menu.addItem((i) => i.setTitle('复制 PDF 链接').onClick(() => copyText('[[' + linkBase(h.pdfPath) + ']]')));
-    menu.addItem((i) => i.setTitle('复制 PDF 嵌入').onClick(() => copyText('![[' + embedBase(h.pdfPath) + ']]')));
+    sep();
+    add('复制 PDF 链接', '', () => copyText('[[' + linkBase(h.pdfPath) + ']]'));
+    add('复制 PDF 嵌入', '', () => copyText('![[' + embedBase(h.pdfPath) + ']]'));
     if (h.mp3Path) {
-      menu.addItem((i) => i.setTitle('复制 MP3 链接').onClick(() => copyText('[[' + linkBase(h.mp3Path) + ']]')));
-      menu.addItem((i) => i.setTitle('复制 MP3 嵌入').onClick(() => copyText('![[' + embedBase(h.mp3Path) + ']]')));
+      add('复制 MP3 链接', '', () => copyText('[[' + linkBase(h.mp3Path) + ']]'));
+      add('复制 MP3 嵌入', '', () => copyText('![[' + embedBase(h.mp3Path) + ']]'));
     }
-    menu.addItem((i) => i.setTitle('复制歌词').onClick(() => new LyricsModal(this.app, this.plugin, h).open()));
+    add('复制歌词', '', () => new LyricsModal(this.app, this.plugin, h).open());
     // —— 分享 / 复制文件 ——
     //   移动端：调起系统分享面板，可直接发给微信等
     //   桌面端：Electron 没有分享面板，改为复制文件 → 之后手动粘贴到微信等软件
-    menu.addSeparator();
-    const mobile = !!this.app.isMobile;
-    menu.addItem((i) => i
-      .setTitle(mobile ? '分享 PDF' : '复制 PDF 文件')
-      .setIcon(mobile ? 'share-2' : 'copy')
-      .onClick(() => this.shareFile(h, 'pdf')));
-    menu.addItem((i) => i
-      .setTitle(mobile ? '分享白板PDF' : '复制白板 PDF 文件')
-      .setIcon(mobile ? 'share-2' : 'copy')
-      .onClick(() => this.shareWhiteboardPdf(h)));
+    sep();
+    add(mobile ? '分享 PDF' : '复制 PDF 文件', mobile ? 'share-2' : 'copy', () => this.shareFile(h, 'pdf'));
+    add(mobile ? '分享白板PDF' : '复制白板 PDF 文件', mobile ? 'share-2' : 'copy', () => this.shareWhiteboardPdf(h));
     if (h.mp3Path) {
-      menu.addItem((i) => i
-        .setTitle(mobile ? '分享 MP3' : '复制 MP3 文件')
-        .setIcon(mobile ? 'share-2' : 'copy')
-        .onClick(() => this.shareFile(h, 'mp3')));
+      add(mobile ? '分享 MP3' : '复制 MP3 文件', mobile ? 'share-2' : 'copy', () => this.shareFile(h, 'mp3'));
+    }
+    return list;
+  }
+
+  /* 复制菜单（列表与查看器的“更多”按钮共用）：白板 + 投影 + 复制项 + 分享。
+     移动端不走 Obsidian 原生菜单：① 原生界面在按钮靠下时会按“离按钮由近到远”重排，
+     同一份菜单在列表和预览里顺序相反；② 强制 DOM 菜单又会让页面先跳回标签页。
+     所以移动端改成挂在当前视图文档里的自绘浮层，顺序固定且不切页面。 */
+  showCopyMenu(h, evt, ctx) {
+    const nav = this.projectionNavContext(h, ctx);
+    const spec = this.copyMenuSpec(h, nav);
+    if (this.app.isMobile) { this.showMobileCopyMenu(spec, evt); return; }
+    const menu = new Menu();
+    for (const it of spec) {
+      if (it.sep) { menu.addSeparator(); continue; }
+      menu.addItem((i) => {
+        i.setTitle(it.title);
+        if (it.icon) i.setIcon(it.icon);
+        i.onClick(it.fn);
+      });
     }
     menu.showAtPosition({ x: evt.clientX, y: evt.clientY });
+  }
+
+  /* 移动端自绘更多菜单：浮层挂在视图所在的文档里（可能与主窗口不同文档），
+     点击空白关闭；条目从上到下永远按 spec 顺序。 */
+  showMobileCopyMenu(spec, evt) {
+    const host = this.containerEl || null;
+    const doc = (host && host.ownerDocument) || document;
+    const win = (doc && doc.defaultView) || window;
+    try {
+      if (this._copyMenuClose) { try { this._copyMenuClose(); } catch (e) { /* ignore */ } }
+      doc.querySelectorAll('.hymns-copy-menu-overlay').forEach((el) => el.remove());
+    } catch (e) { /* ignore */ }
+    const overlay = doc.createElement('div');
+    overlay.className = 'hymns-copy-menu-overlay';
+    const card = doc.createElement('div');
+    card.className = 'hymns-copy-menu';
+    overlay.appendChild(card);
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      try { doc.removeEventListener('keydown', onKey, true); } catch (e) { /* ignore */ }
+      try { overlay.remove(); } catch (e) { /* ignore */ }
+      if (this._copyMenuClose === close) this._copyMenuClose = null;
+    };
+    const onKey = (e) => {
+      if (e && (e.key === 'Escape' || e.key === 'Esc')) {
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* ignore */ }
+        close();
+      }
+    };
+    for (const it of spec) {
+      if (it.sep) {
+        const sep = doc.createElement('div');
+        sep.className = 'hymns-copy-menu-sep';
+        card.appendChild(sep);
+        continue;
+      }
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hymns-copy-menu-item';
+      const ic = doc.createElement('span');
+      ic.className = 'hymns-copy-menu-icon';
+      if (it.icon) { try { setIcon(ic, it.icon); } catch (e) { /* ignore */ } }
+      const tx = doc.createElement('span');
+      tx.className = 'hymns-copy-menu-label';
+      tx.textContent = it.title;
+      btn.appendChild(ic);
+      btn.appendChild(tx);
+      btn.addEventListener('click', (e) => {
+        try { e.stopPropagation(); } catch (err) { /* ignore */ }
+        close();
+        try { it.fn(); } catch (err) { console.error('[Hymns] 更多菜单动作失败', err); }
+      });
+      card.appendChild(btn);
+    }
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+    try { doc.body.appendChild(overlay); } catch (e) { doc.documentElement.appendChild(overlay); }
+    // 贴按钮弹出：下方放不下就往上翻，但只翻位置不翻条目顺序
+    const vw = win.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 360;
+    const vh = win.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 640;
+    let cw = 230, ch = 360;
+    try {
+      const r = card.getBoundingClientRect();
+      if (r && r.width) cw = r.width;
+      if (r && r.height) ch = r.height;
+    } catch (e) { /* ignore */ }
+    const x = evt && typeof evt.clientX === 'number' ? evt.clientX : vw - 24;
+    const y = evt && typeof evt.clientY === 'number' ? evt.clientY : vh - 24;
+    const left = Math.max(8, Math.min(x, vw - cw - 8));
+    let top = y + 8;
+    if (top + ch > vh - 8) top = y - ch - 8;
+    top = Math.max(8, Math.min(top, vh - ch - 8));
+    card.style.left = Math.round(left) + 'px';
+    card.style.top = Math.round(top) + 'px';
+    this._copyMenuClose = close;
+    try { doc.addEventListener('keydown', onKey, true); } catch (e) { /* ignore */ }
   }
 
   /* 仓库内相对路径 → 磁盘绝对路径（仅桌面端 Node 适配器提供 getFullPath） */
