@@ -8109,7 +8109,6 @@ class HymnsView extends ItemView {
     // ⚠️ async onClose 抛错会变成 rejected Promise，leaf.detach() 内部 await 它，
     //    进而让 Obsidian 的 disablePlugin 失败并弹「无法禁用插件」。这里必须整体兜住。
     try {
-      if (this._copyMenuClose) { try { this._copyMenuClose(); } catch (e) { /* ignore */ } }
       this.closeDropdown();
       this._audioToken = (this._audioToken || 0) + 1;        // 作废在途的音频读取
       if (this._audioUrl) { URL.revokeObjectURL(this._audioUrl); this._audioUrl = null; }
@@ -8963,7 +8962,7 @@ class HymnsView extends ItemView {
   }
 
   /* 更多菜单条目清单（列表 / 播放列表 / 查看器同一份，顺序永远一致）：
-     白板 + 投影 + 复制项 + 分享。桌面端和移动端共用这一份清单、同一个自绘浮层。 */
+     白板 + 投影 + 复制项 + 分享。桌面端和移动端都按这一份清单、同一个添加顺序生成 Obsidian Menu。 */
   copyMenuSpec(h, nav) {
     const mobile = !!this.app.isMobile;
     const list = [];
@@ -8998,143 +8997,57 @@ class HymnsView extends ItemView {
     return list;
   }
 
-  /* 更多菜单（列表 / 播放列表 / 查看器共用）：桌面端和移动端统一用同一套自绘浮层。
-     不走 Obsidian Menu 的原因：
-     - 移动端原生界面会按菜单从按钮往哪个方向弹出来重排条目，同一份菜单在列表里
-       和预览里顺序相反；
-     - 移动端强制 DOM 菜单又会让页面先跳回标签页再弹出；
-     - 两端各用一套实现，也容易出现顺序或选项不一致。
-     浮层挂在视图所在文档的 body 上，条目永远按 spec 从上到下排；点击空白、Esc
-     或窗口 resize 关闭，桌面端支持 ↑↓ / Home / End / Tab 移动焦点、Enter 触发。 */
+  /* 更多菜单（列表 / 播放列表 / 查看器共用）：桌面端和移动端都走 Obsidian 的 Menu，
+     两端共用 copyMenuSpec() 这一份条目清单与添加顺序。 */
   showCopyMenu(h, evt, ctx) {
     const nav = this.projectionNavContext(h, ctx);
-    this.showCopyMenuOverlay(this.copyMenuSpec(h, nav), evt);
+    let spec = this.copyMenuSpec(h, nav);
+    // iOS 原生界面：菜单放不下、改为向上弹出时，系统会把条目倒着排（第一项最靠近按钮）。
+    // 这里先按预估高度判断方向，若会向上弹就把添加顺序倒过来，最终画面顺序仍与桌面一致。
+    if (this.shouldReverseCopyMenuForIos(spec, evt)) spec = spec.slice().reverse();
+    const menu = new Menu();
+    for (const it of spec) {
+      if (it.sep) { menu.addSeparator(); continue; }
+      menu.addItem((i) => {
+        i.setTitle(it.title);
+        if (it.icon) i.setIcon(it.icon);
+        i.onClick(it.fn);
+      });
+    }
+    menu.showAtPosition({ x: evt.clientX, y: evt.clientY });
   }
 
-  /* 自绘更多菜单浮层：桌面端与移动端同一实现（顺序固定、不切页面）。 */
-  showCopyMenuOverlay(spec, evt) {
-    const host = this.containerEl || null;
-    const doc = (host && host.ownerDocument) || document;
-    const win = (doc && doc.defaultView) || window;
-    const isMobile = !!this.app.isMobile;
-    let prevFocus = null;
-    try { prevFocus = doc.activeElement || null; } catch (e) { /* ignore */ }
+  /* 是否处于「iPhone + 原生界面」的原生菜单环境 */
+  isIosNativeMenu() {
     try {
-      if (this._copyMenuClose) { try { this._copyMenuClose(); } catch (e) { /* ignore */ } }
-      doc.querySelectorAll('.hymns-copy-menu-overlay').forEach((el) => el.remove());
+      if (typeof Platform === 'undefined' || !Platform) return false;
+      if (!Platform.isIos || Platform.isPhone !== true) return false;
+      const nc = this.app && this.app.nativeChrome;
+      if (nc && typeof nc.isShown === 'function') return !!nc.isShown();
+      const vault = this.app && this.app.vault;
+      if (vault && typeof vault.getConfig === 'function') return vault.getConfig('mobileNativeInterface') !== false;
+      return false;
     } catch (e) { /* ignore */ }
-    const overlay = doc.createElement('div');
-    overlay.className = 'hymns-copy-menu-overlay';
-    const card = doc.createElement('div');
-    card.className = 'hymns-copy-menu';
-    try { card.setAttribute('role', 'menu'); } catch (e) { /* ignore */ }
-    overlay.appendChild(card);
-    const items = [];
-    let closed = false;
-    const close = (restoreFocus) => {
-      if (closed) return;
-      closed = true;
-      try { win.removeEventListener('keydown', onKey, true); } catch (e) { /* ignore */ }
-      try { win.removeEventListener('resize', onResize); } catch (e) { /* ignore */ }
-      try { overlay.remove(); } catch (e) { /* ignore */ }
-      if (this._copyMenuClose === close) this._copyMenuClose = null;
-      if (restoreFocus !== false && !isMobile && prevFocus && prevFocus.isConnected !== false) {
-        try { if (typeof prevFocus.focus === 'function') prevFocus.focus(); } catch (e) { /* ignore */ }
-      }
-    };
-    const onResize = () => close(false);
-    const focusItem = (idx) => {
-      if (!items.length) return;
-      const n = ((idx % items.length) + items.length) % items.length;
-      try { items[n].focus(); } catch (e) { /* ignore */ }
-    };
-    const activeIndex = () => {
-      try { return items.indexOf(doc.activeElement); } catch (e) { return -1; }
-    };
-    const onKey = (e) => {
-      if (!e) return;
-      let key = e.key;
-      // 部分安卓输入法 / 外接键盘只给 keyCode，统一成 key 名
-      if (!key || key === 'Unidentified') {
-        const c = e.keyCode || e.which || 0;
-        if (c === 27) key = 'Escape';
-        else if (c === 38) key = 'ArrowUp';
-        else if (c === 40) key = 'ArrowDown';
-        else if (c === 13) key = 'Enter';
-        else if (c === 9) key = 'Tab';
-      }
-      // 菜单是模态的：按键不再泄漏给底下的视图 / 全局快捷键（window 捕获早于 doc）
-      try { e.stopPropagation(); } catch (err) { /* ignore */ }
-      if (key === 'Escape' || key === 'Esc') {
-        try { e.preventDefault(); } catch (err) { /* ignore */ }
-        close();
-        return;
-      }
-      if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End' || key === 'Tab') {
-        try { e.preventDefault(); } catch (err) { /* ignore */ }
-        const cur = activeIndex();
-        if (key === 'Home') focusItem(0);
-        else if (key === 'End') focusItem(items.length - 1);
-        else if (key === 'Tab') focusItem(cur < 0 ? 0 : cur + (e.shiftKey ? -1 : 1));
-        else focusItem(cur < 0 ? 0 : cur + (key === 'ArrowDown' ? 1 : -1));
-        return;
-      }
-      if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
-        if (activeIndex() >= 0) return;      // 焦点在条目上：交给按钮原生点击
-        try { e.preventDefault(); } catch (err) { /* ignore */ }
-        if (items.length) { try { items[0].click(); } catch (err) { /* ignore */ } }
-      }
-    };
-    for (const it of spec) {
-      if (it.sep) {
-        const sep = doc.createElement('div');
-        sep.className = 'hymns-copy-menu-sep';
-        card.appendChild(sep);
-        continue;
-      }
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = 'hymns-copy-menu-item';
-      try { btn.setAttribute('role', 'menuitem'); } catch (e) { /* ignore */ }
-      const ic = doc.createElement('span');
-      ic.className = 'hymns-copy-menu-icon';
-      if (it.icon) { try { setIcon(ic, it.icon); } catch (e) { /* ignore */ } }
-      const tx = doc.createElement('span');
-      tx.className = 'hymns-copy-menu-label';
-      tx.textContent = it.title;
-      btn.appendChild(ic);
-      btn.appendChild(tx);
-      btn.addEventListener('click', (e) => {
-        try { e.stopPropagation(); } catch (err) { /* ignore */ }
-        close();
-        try { it.fn(); } catch (err) { console.error('[Hymns] 更多菜单动作失败', err); }
-      });
-      card.appendChild(btn);
-      items.push(btn);
-    }
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-    try { doc.body.appendChild(overlay); } catch (e) { doc.documentElement.appendChild(overlay); }
-    // 贴按钮弹出：下方放不下就往上翻，但只翻位置不翻条目顺序
-    const vw = win.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 360;
-    const vh = win.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 640;
-    let cw = 230, ch = 360;
+    return false;
+  }
+
+  /* iOS 原生菜单向上弹出时会倒排条目：预估下方放不下就返回 true，由调用方反序添加。
+     按 iPhone 实机截图估算：每项约 40pt、分隔约 14pt、上下留白约 16pt。 */
+  shouldReverseCopyMenuForIos(spec, evt) {
+    if (!this.app || !this.app.isMobile) return false;
+    if (!this.isIosNativeMenu()) return false;
     try {
-      const r = card.getBoundingClientRect();
-      if (r && r.width) cw = r.width;
-      if (r && r.height) ch = r.height;
+      const host = this.containerEl || null;
+      const doc = (host && host.ownerDocument) || document;
+      const win = (doc && doc.defaultView) || window;
+      const vh = (win && win.innerHeight) || 0;
+      if (!vh) return false;
+      let est = 16;
+      for (const it of spec) est += it.sep ? 14 : 40;
+      const y = evt && typeof evt.clientY === 'number' ? evt.clientY : 0;
+      return vh - y < est + 12;
     } catch (e) { /* ignore */ }
-    const x = evt && typeof evt.clientX === 'number' ? evt.clientX : vw - 24;
-    const y = evt && typeof evt.clientY === 'number' ? evt.clientY : vh - 24;
-    const left = Math.max(8, Math.min(x, vw - cw - 8));
-    let top = y + 8;
-    if (top + ch > vh - 8) top = y - ch - 8;
-    top = Math.max(8, Math.min(top, vh - ch - 8));
-    card.style.left = Math.round(left) + 'px';
-    card.style.top = Math.round(top) + 'px';
-    this._copyMenuClose = close;
-    try { win.addEventListener('keydown', onKey, true); } catch (e) { /* ignore */ }
-    try { win.addEventListener('resize', onResize); } catch (e) { /* ignore */ }
-    if (!isMobile) focusItem(0);
+    return false;
   }
 
   /* 仓库内相对路径 → 磁盘绝对路径（仅桌面端 Node 适配器提供 getFullPath） */
