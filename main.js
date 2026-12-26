@@ -3183,6 +3183,16 @@ function isHymnsMobileEnv() {
   return false;
 }
 
+/* 把某个标签页切到前台并设为活动叶。
+   只调 revealLeaf 在桌面够用，但移动端（原生界面）不会更新 activeLeaf 与主区标签组的
+   mod-visible：活动叶仍停在侧边栏，且点 focusLeaf 才会收起侧栏抽屉——表现就是
+   「标签页内容更新了但界面还停在侧边栏」。桌面与移动端统一用这一套。 */
+function focusWorkspaceLeaf(ws, leaf) {
+  if (!ws || !leaf) return;
+  try { if (typeof ws.revealLeaf === 'function') ws.revealLeaf(leaf); } catch (e) { /* ignore */ }
+  try { if (typeof ws.setActiveLeaf === 'function') ws.setActiveLeaf(leaf, { focus: true }); } catch (e) { /* ignore */ }
+}
+
 /* 「确定键」在移动端不一定按标准名上报：安卓硬件键盘 / 蓝牙遥控器 / 翻页笔
    常常把 key 标成 Unidentified（或干脆只给 keyCode 13），个别机型还顺手带 isComposing。
    统一在这里认成 Enter，否则按确定键整个没反应。只认 13，别的 keyCode 不乱猜。 */
@@ -8161,12 +8171,12 @@ class HymnsView extends ItemView {
           const cur = leaf.view && leaf.view.file;
           if (!cur || cur.path !== f.path) await leaf.openFile(f);
         } catch (e) { /* 换文件失败不阻断聚焦 */ }
-        try { ws.revealLeaf(leaf); } catch (e) { /* ignore */ }
+        focusWorkspaceLeaf(ws, leaf);
       } else {
         leaf = this.plugin.makeHymnsTab();
         if (!leaf) return;
         await leaf.openFile(f);
-        try { ws.revealLeaf(leaf); } catch (e) { /* ignore */ }
+        focusWorkspaceLeaf(ws, leaf);
         this.plugin._whiteboardFileLeaf = leaf;
         if (leaf.view) leaf.view._hymnsWhiteboardFileTab = true;   // 标记：这是“白板PDF”单例标签页
       }
@@ -10778,7 +10788,7 @@ class HymnsPlugin extends Plugin {
 
   /* [ / 菜单第三项：切换「标签页面板」（开 / 调回 / 正显示时关闭）。
      ① 一个面板都没有 → 打开首页标签页；
-     ② 面板在后台 → revealLeaf 调到前台，正在看的诗歌 / 搜索状态原样保留；
+     ② 面板在后台 → 切到前台并设为活动标签（focusWorkspaceLeaf），正在看的诗歌 / 搜索状态原样保留；
      ③ 面板正是当前显示的标签 → detach 关掉它，[ 即开即关。
      关键是「只看当前显示的标签」：经文投影标签与 Hymns 标签共存时，从经文投影
      标签按 [ 一定是切到 Hymns，绝不会误把后台面板关掉；到了 Hymns 标签再按 [
@@ -10804,7 +10814,7 @@ class HymnsPlugin extends Plugin {
       try { leaf.detach(); } catch (e) { /* ignore */ }
       return;
     }
-    try { ws.revealLeaf(leaf); } catch (e) { /* ignore */ }
+    focusWorkspaceLeaf(ws, leaf);
   }
 
   /* 四份数据各管一摊、互不牵连（不做 data.json 旧字段镜像）：
@@ -12973,7 +12983,7 @@ class HymnsPlugin extends Plugin {
     const ws = this.app.workspace;
     const leaf = this.findHymnsTab('_hymnsHomeTab');
     if (leaf) {
-      ws.revealLeaf(leaf);
+      focusWorkspaceLeaf(ws, leaf);
       if (leaf.view && typeof leaf.view.closeViewer === 'function') {
         try { leaf.view.closeViewer(); } catch (e2) { /* 退回首页失败不阻断 */ }
       }
@@ -12982,7 +12992,7 @@ class HymnsPlugin extends Plugin {
     const nl = this.makeHymnsTab();
     if (!nl) return;
     await nl.setViewState({ type: VIEW_TYPE_HYMNS, active: true });
-    ws.revealLeaf(nl);
+    focusWorkspaceLeaf(ws, nl);
     if (nl.view) nl.view._hymnsHomeTab = true;     // 标记：这是“首页”单例标签页
     // 移动端：从浮动侧边栏点“在新标签页打开”后，Obsidian 会把侧边栏的 leaf 隐藏 /
     // 重建，面板内容可能被清空而留下空白。这里把所有 Hymns 面板再刷一遍，
@@ -13018,12 +13028,12 @@ class HymnsPlugin extends Plugin {
         const cur = leaf.view && leaf.view.file;
         if (!cur || cur.path !== f.path) await leaf.openFile(f);
       } catch (e) { /* 换文件失败不阻断聚焦 */ }
-      try { ws.revealLeaf(leaf); } catch (e) { /* ignore */ }
+      focusWorkspaceLeaf(ws, leaf);
     } else {
       leaf = this.makeHymnsTab();
       if (!leaf) return;
       await leaf.openFile(f);
-      try { ws.revealLeaf(leaf); } catch (e) { /* ignore */ }
+      focusWorkspaceLeaf(ws, leaf);
       this._pdfFileLeaf = leaf;
       if (leaf.view) leaf.view._hymnsPdfFileTab = true;   // 标记：这是“PDF”单例标签页
     }
@@ -13085,7 +13095,7 @@ class HymnsPlugin extends Plugin {
       if (!leaf) leaf = workspace.getLeaf(true);
       await leaf.setViewState({ type: VIEW_TYPE_HYMNS, active: true });
     }
-    workspace.revealLeaf(leaf);
+    focusWorkspaceLeaf(workspace, leaf);
   }
 }
 
