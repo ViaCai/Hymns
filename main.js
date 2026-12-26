@@ -8963,7 +8963,7 @@ class HymnsView extends ItemView {
   }
 
   /* 更多菜单条目清单（列表 / 播放列表 / 查看器同一份，顺序永远一致）：
-     白板 + 投影 + 复制项 + 分享。桌面端桌面菜单和移动端浮层菜单都从这里生成。 */
+     白板 + 投影 + 复制项 + 分享。桌面端和移动端共用这一份清单、同一个自绘浮层。 */
   copyMenuSpec(h, nav) {
     const mobile = !!this.app.isMobile;
     const list = [];
@@ -8998,32 +8998,27 @@ class HymnsView extends ItemView {
     return list;
   }
 
-  /* 复制菜单（列表与查看器的“更多”按钮共用）：白板 + 投影 + 复制项 + 分享。
-     移动端不走 Obsidian 原生菜单：① 原生界面在按钮靠下时会按“离按钮由近到远”重排，
-     同一份菜单在列表和预览里顺序相反；② 强制 DOM 菜单又会让页面先跳回标签页。
-     所以移动端改成挂在当前视图文档里的自绘浮层，顺序固定且不切页面。 */
+  /* 更多菜单（列表 / 播放列表 / 查看器共用）：桌面端和移动端统一用同一套自绘浮层。
+     不走 Obsidian Menu 的原因：
+     - 移动端原生界面会按菜单从按钮往哪个方向弹出来重排条目，同一份菜单在列表里
+       和预览里顺序相反；
+     - 移动端强制 DOM 菜单又会让页面先跳回标签页再弹出；
+     - 两端各用一套实现，也容易出现顺序或选项不一致。
+     浮层挂在视图所在文档的 body 上，条目永远按 spec 从上到下排；点击空白、Esc
+     或窗口 resize 关闭，桌面端支持 ↑↓ / Home / End / Tab 移动焦点、Enter 触发。 */
   showCopyMenu(h, evt, ctx) {
     const nav = this.projectionNavContext(h, ctx);
-    const spec = this.copyMenuSpec(h, nav);
-    if (this.app.isMobile) { this.showMobileCopyMenu(spec, evt); return; }
-    const menu = new Menu();
-    for (const it of spec) {
-      if (it.sep) { menu.addSeparator(); continue; }
-      menu.addItem((i) => {
-        i.setTitle(it.title);
-        if (it.icon) i.setIcon(it.icon);
-        i.onClick(it.fn);
-      });
-    }
-    menu.showAtPosition({ x: evt.clientX, y: evt.clientY });
+    this.showCopyMenuOverlay(this.copyMenuSpec(h, nav), evt);
   }
 
-  /* 移动端自绘更多菜单：浮层挂在视图所在的文档里（可能与主窗口不同文档），
-     点击空白关闭；条目从上到下永远按 spec 顺序。 */
-  showMobileCopyMenu(spec, evt) {
+  /* 自绘更多菜单浮层：桌面端与移动端同一实现（顺序固定、不切页面）。 */
+  showCopyMenuOverlay(spec, evt) {
     const host = this.containerEl || null;
     const doc = (host && host.ownerDocument) || document;
     const win = (doc && doc.defaultView) || window;
+    const isMobile = !!this.app.isMobile;
+    let prevFocus = null;
+    try { prevFocus = doc.activeElement || null; } catch (e) { /* ignore */ }
     try {
       if (this._copyMenuClose) { try { this._copyMenuClose(); } catch (e) { /* ignore */ } }
       doc.querySelectorAll('.hymns-copy-menu-overlay').forEach((el) => el.remove());
@@ -9032,19 +9027,62 @@ class HymnsView extends ItemView {
     overlay.className = 'hymns-copy-menu-overlay';
     const card = doc.createElement('div');
     card.className = 'hymns-copy-menu';
+    try { card.setAttribute('role', 'menu'); } catch (e) { /* ignore */ }
     overlay.appendChild(card);
+    const items = [];
     let closed = false;
-    const close = () => {
+    const close = (restoreFocus) => {
       if (closed) return;
       closed = true;
-      try { doc.removeEventListener('keydown', onKey, true); } catch (e) { /* ignore */ }
+      try { win.removeEventListener('keydown', onKey, true); } catch (e) { /* ignore */ }
+      try { win.removeEventListener('resize', onResize); } catch (e) { /* ignore */ }
       try { overlay.remove(); } catch (e) { /* ignore */ }
       if (this._copyMenuClose === close) this._copyMenuClose = null;
+      if (restoreFocus !== false && !isMobile && prevFocus && prevFocus.isConnected !== false) {
+        try { if (typeof prevFocus.focus === 'function') prevFocus.focus(); } catch (e) { /* ignore */ }
+      }
+    };
+    const onResize = () => close(false);
+    const focusItem = (idx) => {
+      if (!items.length) return;
+      const n = ((idx % items.length) + items.length) % items.length;
+      try { items[n].focus(); } catch (e) { /* ignore */ }
+    };
+    const activeIndex = () => {
+      try { return items.indexOf(doc.activeElement); } catch (e) { return -1; }
     };
     const onKey = (e) => {
-      if (e && (e.key === 'Escape' || e.key === 'Esc')) {
-        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* ignore */ }
+      if (!e) return;
+      let key = e.key;
+      // 部分安卓输入法 / 外接键盘只给 keyCode，统一成 key 名
+      if (!key || key === 'Unidentified') {
+        const c = e.keyCode || e.which || 0;
+        if (c === 27) key = 'Escape';
+        else if (c === 38) key = 'ArrowUp';
+        else if (c === 40) key = 'ArrowDown';
+        else if (c === 13) key = 'Enter';
+        else if (c === 9) key = 'Tab';
+      }
+      // 菜单是模态的：按键不再泄漏给底下的视图 / 全局快捷键（window 捕获早于 doc）
+      try { e.stopPropagation(); } catch (err) { /* ignore */ }
+      if (key === 'Escape' || key === 'Esc') {
+        try { e.preventDefault(); } catch (err) { /* ignore */ }
         close();
+        return;
+      }
+      if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End' || key === 'Tab') {
+        try { e.preventDefault(); } catch (err) { /* ignore */ }
+        const cur = activeIndex();
+        if (key === 'Home') focusItem(0);
+        else if (key === 'End') focusItem(items.length - 1);
+        else if (key === 'Tab') focusItem(cur < 0 ? 0 : cur + (e.shiftKey ? -1 : 1));
+        else focusItem(cur < 0 ? 0 : cur + (key === 'ArrowDown' ? 1 : -1));
+        return;
+      }
+      if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+        if (activeIndex() >= 0) return;      // 焦点在条目上：交给按钮原生点击
+        try { e.preventDefault(); } catch (err) { /* ignore */ }
+        if (items.length) { try { items[0].click(); } catch (err) { /* ignore */ } }
       }
     };
     for (const it of spec) {
@@ -9057,6 +9095,7 @@ class HymnsView extends ItemView {
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = 'hymns-copy-menu-item';
+      try { btn.setAttribute('role', 'menuitem'); } catch (e) { /* ignore */ }
       const ic = doc.createElement('span');
       ic.className = 'hymns-copy-menu-icon';
       if (it.icon) { try { setIcon(ic, it.icon); } catch (e) { /* ignore */ } }
@@ -9071,6 +9110,7 @@ class HymnsView extends ItemView {
         try { it.fn(); } catch (err) { console.error('[Hymns] 更多菜单动作失败', err); }
       });
       card.appendChild(btn);
+      items.push(btn);
     }
     overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
     try { doc.body.appendChild(overlay); } catch (e) { doc.documentElement.appendChild(overlay); }
@@ -9092,7 +9132,9 @@ class HymnsView extends ItemView {
     card.style.left = Math.round(left) + 'px';
     card.style.top = Math.round(top) + 'px';
     this._copyMenuClose = close;
-    try { doc.addEventListener('keydown', onKey, true); } catch (e) { /* ignore */ }
+    try { win.addEventListener('keydown', onKey, true); } catch (e) { /* ignore */ }
+    try { win.addEventListener('resize', onResize); } catch (e) { /* ignore */ }
+    if (!isMobile) focusItem(0);
   }
 
   /* 仓库内相对路径 → 磁盘绝对路径（仅桌面端 Node 适配器提供 getFullPath） */
