@@ -3500,49 +3500,6 @@ function makeHymnsPdfDocOptions(app, buf) {
   return opts;
 }
 
-/* 投影期间暂时接管宿主移动端导航栏的「恢复」动作。
-   Obsidian 在触摸（mousedown）、切换叶子、展开侧栏时都会调 app.mobileNavbar.restoreNavigation()
-   把原生顶/底栏重新叫出来（并摘掉 is-hidden-nav）；投影开着时把它挡掉，关闭投影后原样还回去。
-   引用计数兼容「诗歌投影 ↔ 经文投影」交接时新旧两层短暂并存。 */
-function acquireHymnNavGuard(mb) {
-  if (!mb) return null;
-  const KEY = '__hymnsProjNavGuard';
-  let g = mb[KEY];
-  if (!g) {
-    g = {
-      depth: 0,
-      mb,
-      hadOwnRestore: Object.prototype.hasOwnProperty.call(mb, 'restoreNavigation'),
-      origRestore: mb.restoreNavigation,
-      origHide: mb.hideNavigation,
-      blocked: 0,
-    };
-    g.wrapper = function (...args) {
-      if (g.depth > 0) { g.blocked++; return; }
-      return g.origRestore.apply(this, args);
-    };
-    try {
-      mb[KEY] = g;
-      mb.restoreNavigation = g.wrapper;
-    } catch (e) { return null; }
-  }
-  g.depth++;
-  return g;
-}
-function releaseHymnNavGuard(g) {
-  if (!g || !g.mb) return;
-  g.depth = Math.max(0, g.depth - 1);
-  if (g.depth > 0) return;
-  const mb = g.mb;
-  try {
-    if (mb.restoreNavigation === g.wrapper) {
-      if (g.hadOwnRestore) mb.restoreNavigation = g.origRestore;
-      else delete mb.restoreNavigation;
-    }
-  } catch (e) { /* ignore */ }
-  try { delete mb.__hymnsProjNavGuard; } catch (e) { /* ignore */ }
-}
-
 class HymnProjection {
   constructor(app, plugin, hymn, doc, view, startFs = false) {
     this.app = app;
@@ -3652,6 +3609,8 @@ class HymnProjection {
     el.tabIndex = -1;
     el.setAttribute('role', 'dialog');
     el.setAttribute('aria-label', '诗歌投影');
+    // 让 Obsidian 的原生界面识别这是一层整屏覆盖层（nativeChrome 会据此隐藏原生顶底栏与侧栏）
+    if (this.app && this.app.isMobile) { try { el.dataset.coversNativeChrome = '1'; } catch (e) { /* ignore */ } }
     this.el = el;
 
     this.stageEl = el.createDiv({ cls: 'hymns-proj-stage' });
@@ -7230,217 +7189,56 @@ class HymnProjection {
     }
   }
 
-  /* 移动端投影时隐藏宿主界面：原生顶/底栏（标签页按钮、各种浮动开关）、状态栏与展开的侧栏。
-     它们由原生层 / 独立子 WebView 绘制，投影 z-index 再高也盖不住，只能让宿主自己收起。
-     宿主一有人摸屏幕、切叶子、触发布局变化就会把顶/底栏或侧栏放回来，所以投影期间
-     要持续按住（拦截恢复 + 观察补回 + 定时复查），关闭投影时再按原状态恢复。 */
+  /* 移动端投影覆盖 Obsidian 原生界面：
+     1) 给主文档 body 挂 hymns-proj-on（DOM 兜底：非原生界面时隐藏侧栏抽屉 / 导航栏 / 状态栏）；
+     2) 给投影根元素打上 Obsidian 原生界面认的 data-covers-native-chrome 标记。
+        宿主自己的 nativeChrome 看到整屏覆盖层后，会自己隐藏原生顶底栏、隐藏状态栏并收起展开的原生侧栏；
+        关闭投影（元素从 body 移除）后宿主会自己恢复，不需要我们直接调原生/内部 API。
+     注意：不要直接调用 mobileNavbar.hideNavigation/restoreNavigation，也不要手动 pin/收起/展开侧栏；
+     那些会直接给 iOS 原生窗口发消息，实测会触发 Obsidian 原生层闪退。 */
   hostsMainDoc() {
     if (this.app && this.app.isMobile && typeof document !== 'undefined' && document && document.body) return document;
     return this.docEl || document;
   }
 
-  /* 收起一侧抽屉侧栏（含被 pin 住 / 并排停靠的情况：先解除 pin 再收）。
-     record=true 时记下「投影前原本开没开 / 有没有被 pin」，供关闭投影时恢复；
-     投影期间被宿主重新打开而再次收起的，不改写原始记录。 */
-  hideHostDrawer(side, st, record) {
-    let d = null;
+  requestHostChromeSync() {
     try {
-      const ws = this.app && this.app.workspace;
-      d = ws && (side === 'left' ? ws.leftSplit : ws.rightSplit);
-    } catch (e) { d = null; }
-    if (!d) return;
-    const pinned = !!d.isPinned;
-    const open = !d.collapsed;
-    if (!open && !pinned) return;
-    if (record && st && st.sides && !st.sides[side]) st.sides[side] = { open, pinned };
-    try { if (d.isPinned && typeof d.setPinned === 'function') d.setPinned(false, { force: true }); } catch (e) { /* ignore */ }
-    try { if (!d.collapsed && typeof d.collapse === 'function') d.collapse(); } catch (e) { /* ignore */ }
-    try { if (!d.collapsed && typeof d.closeAtOnce === 'function') d.closeAtOnce(); } catch (e) { /* ignore */ }
-    // 极端兜底：宿主仍认为侧栏开着（例如停靠状态没解除），直接摘掉打开标记并收起节点
-    try {
-      if (!d.collapsed) {
-        d.collapsed = true;
-        try { if (typeof d.onCollapse === 'function') d.onCollapse(); } catch (e2) { /* ignore */ }
-        try { if (typeof d.onClosed === 'function') d.onClosed(); } catch (e2) { /* ignore */ }
-      }
+      const nc = this.app && this.app.nativeChrome;
+      if (nc && typeof nc.requestPost === 'function') nc.requestPost();
     } catch (e) { /* ignore */ }
   }
 
   hideHostChrome() {
     this._chromeHidden = null;
     if (!this.app || !this.app.isMobile) return;
-    const st = { nav: null, sides: {}, guard: null, observer: null, timer: null, reasserts: [], offRefs: [], handoffTimer: null };
-    for (const side of ['left', 'right']) {
-      try { this.hideHostDrawer(side, st, true); } catch (e) { /* ignore */ }
-    }
-    try {
-      const doc = this.hostsMainDoc();
-      const body = doc && doc.body;
-      const mb = this.app.mobileNavbar;
-      const guard = acquireHymnNavGuard(mb);
-      st.guard = guard;
-      if (body) {
-        const alreadyHidden = !!(body.classList && body.classList.contains('is-hidden-nav'));
-        const nav = st.nav = { alreadyHidden, viaApi: false };
-        if (!alreadyHidden) {
-          this.enforceNavHidden();
-          nav.viaApi = !!(body.classList && body.classList.contains('is-hidden-nav'));
-          if (!nav.viaApi && body.classList) {
-            try { body.classList.add('is-hidden-nav'); } catch (e) { /* ignore */ }
-          }
-        }
-        // 别处（不经 restoreNavigation 的代码）摘掉 is-hidden-nav 也立刻补回
-        if (guard && typeof MutationObserver !== 'undefined') {
-          try {
-            st.observer = new MutationObserver(() => {
-              if (this._chromeHidden !== st) return;
-              if (!body.classList || body.classList.contains('is-hidden-nav')) return;
-              try { if (guard.origHide) guard.origHide.call(mb); } catch (e) { /* ignore */ }
-              if (!body.classList.contains('is-hidden-nav')) {
-                try { body.classList.add('is-hidden-nav'); } catch (e) { /* ignore */ }
-              }
-            });
-            st.observer.observe(body, { attributes: true, attributeFilter: ['class'] });
-          } catch (e) { /* ignore */ }
-        }
-      }
-    } catch (e) { /* ignore */ }
-    // 再给主文档 body 挂一个投影专用类：同文档里的 DOM 抽屉 / 状态栏 / 导航栏一起用 CSS 兜底藏掉
-    try {
-      const mdoc = this.hostsMainDoc();
-      if (mdoc && mdoc.body && mdoc.body.classList) mdoc.body.classList.add('hymns-proj-on');
-    } catch (e) { /* ignore */ }
-    this._chromeHidden = st;
-    const reassert = () => { try { this.enforceHostChrome(st); } catch (e) { /* ignore */ } };
-    try { st.timer = setInterval(reassert, 350); } catch (e) { /* ignore */ }
-    try {
-      const ws = this.app.workspace;
-      if (ws && typeof ws.on === 'function') {
-        st.offRefs.push(ws.on('layout-change', reassert));
-        st.offRefs.push(ws.on('active-leaf-change', reassert));
-      }
-    } catch (e) { /* ignore */ }
-    [80, 260, 700].forEach((ms) => { try { st.reasserts.push(setTimeout(reassert, ms)); } catch (e) { /* ignore */ } });
-  }
-
-  enforceNavHidden() {
-    const mb = this.app && this.app.mobileNavbar;
-    if (!mb) return;
-    try { if (typeof mb.hideNavigation === 'function') mb.hideNavigation(); } catch (e) { /* ignore */ }
-  }
-
-  enforceHostChrome(st) {
-    if (!st || this._chromeHidden !== st) return;
-    if (!this.app || !this.app.isMobile) return;
-    try {
-      const ws = this.app.workspace;
-      if (ws) {
-        for (const side of ['left', 'right']) {
-          const d = side === 'left' ? ws.leftSplit : ws.rightSplit;
-          if (d && (!d.collapsed || d.isPinned)) this.hideHostDrawer(side, st, false);
-        }
-      }
-    } catch (e) { /* ignore */ }
-    try {
-      const doc = this.hostsMainDoc();
-      const body = doc && doc.body;
-      if (!body || !body.classList || body.classList.contains('is-hidden-nav')) return;
-      this.enforceNavHidden();
-      if (!body.classList.contains('is-hidden-nav')) {
-        try { body.classList.add('is-hidden-nav'); } catch (e) { /* ignore */ }
-      }
-    } catch (e) { /* ignore */ }
-  }
-
-  otherProjectionLayerExists() {
     try {
       const d = this.hostsMainDoc();
-      return !!(d && typeof d.querySelector === 'function' &&
-        d.querySelector('.hymns-proj, ' + BIBLE_PROJECTION_SELECTOR));
-    } catch (e) { return false; }
+      const body = d && d.body;
+      if (body && body.classList) body.classList.add('hymns-proj-on');
+    } catch (e) { /* ignore */ }
+    try {
+      if (this.el && this.el.dataset) this.el.dataset.coversNativeChrome = '1';
+    } catch (e) { /* ignore */ }
+    this._chromeHidden = { on: true };
+    this.requestHostChromeSync();
   }
 
-  /* 关闭投影后把宿主界面恢复原样（侧栏投影前开着的话重新展开，被 pin 的重新 pin 回去）。
-     若此刻还有别的投影层（切到了经文投影），先继续按住，等最后一个投影层消失再恢复。 */
   restoreHostChrome() {
-    const st = this._chromeHidden;
-    if (!st) return;
-    if (!this.app || !this.app.isMobile) { this._chromeHidden = null; this.teardownHostChrome(st); return; }
-    if (this.otherProjectionLayerExists()) {
-      if (st.handoffTimer) return;
-      try {
-        st.handoffTimer = setInterval(() => {
-          if (this.otherProjectionLayerExists()) return;
-          try { clearInterval(st.handoffTimer); } catch (e) { /* ignore */ }
-          st.handoffTimer = null;
-          if (this._chromeHidden === st) this._chromeHidden = null;
-          this.teardownHostChrome(st);
-          this.applyHostChromeRestore(st);
-        }, 400);
-      } catch (e) { /* ignore */ }
-      return;
-    }
+    if (!this._chromeHidden) return;
     this._chromeHidden = null;
-    this.teardownHostChrome(st);
-    this.applyHostChromeRestore(st);
-  }
-
-  teardownHostChrome(st) {
-    if (!st) return;
-    if (st.timer) { try { clearInterval(st.timer); } catch (e) { /* ignore */ } st.timer = null; }
-    if (st.reasserts && st.reasserts.length) {
-      for (const id of st.reasserts) { try { clearTimeout(id); } catch (e) { /* ignore */ } }
-      st.reasserts = [];
-    }
-    if (st.observer) { try { st.observer.disconnect(); } catch (e) { /* ignore */ } st.observer = null; }
+    if (!this.app || !this.app.isMobile) return;
     try {
-      const ws = this.app && this.app.workspace;
-      if (ws && typeof ws.offref === 'function' && st.offRefs && st.offRefs.length) {
-        for (const ref of st.offRefs) { try { ws.offref(ref); } catch (e) { /* ignore */ } }
-      }
+      const d = this.hostsMainDoc();
+      if (d && d.body && d.body.classList) d.body.classList.remove('hymns-proj-on');
     } catch (e) { /* ignore */ }
-    st.offRefs = [];
+    // 诗歌投影 ↔ 经文投影交接：另一层还留着时也给它打上覆盖标记，原生界面保持隐藏，
+    // 直到最后一层从 body 移除后由宿主自己恢复。
     try {
-      const mdoc = this.hostsMainDoc();
-      if (mdoc && mdoc.body && mdoc.body.classList) mdoc.body.classList.remove('hymns-proj-on');
+      const d = this.hostsMainDoc();
+      const other = d && typeof d.querySelector === 'function' ? d.querySelector(BIBLE_PROJECTION_SELECTOR) : null;
+      if (other && other.dataset && !other.dataset.coversNativeChrome) other.dataset.coversNativeChrome = '1';
     } catch (e) { /* ignore */ }
-    try { if (st.guard) releaseHymnNavGuard(st.guard); } catch (e) { /* ignore */ }
-    st.guard = null;
-  }
-
-  applyHostChromeRestore(st) {
-    if (!st || !this.app) return;
-    const doc = this.hostsMainDoc();
-    const body = doc && doc.body;
-    try {
-      const nav = st.nav;
-      if (nav && !nav.alreadyHidden) {
-        const mb = this.app.mobileNavbar;
-        if (nav.viaApi && mb && typeof mb.restoreNavigation === 'function') {
-          // 必须用 Obsidian 自己常用的默认调用（淡入）。传 false 会走「无动画」分支，
-          // 这条分支在 iOS 手机上 Obsidian 自身从不调用，实测会触发原生层闪退。
-          try { mb.restoreNavigation(); } catch (e) { /* ignore */ }
-        }
-        try {
-          if (body && body.classList && body.classList.contains('is-hidden-nav')) body.classList.remove('is-hidden-nav');
-        } catch (e) { /* ignore */ }
-      }
-    } catch (e) { /* ignore */ }
-    try {
-      const ws = this.app && this.app.workspace;
-      if (ws && st.sides) {
-        for (const side of ['left', 'right']) {
-          const info = st.sides[side];
-          if (!info) continue;
-          const d = side === 'left' ? ws.leftSplit : ws.rightSplit;
-          if (!d) continue;
-          try {
-            if (info.pinned && typeof d.setPinned === 'function') d.setPinned(true, { force: true });
-            else if (info.open && typeof d.expand === 'function') d.expand();
-          } catch (e) { /* ignore */ }
-        }
-      }
-    } catch (e) { /* ignore */ }
+    this.requestHostChromeSync();
   }
 
   close() {
