@@ -3579,8 +3579,11 @@ class HymnProjection {
       this.scheduleFit();
       // 工具条换行 / 时钟字号变化会改高度：通告区起点跟着重算，别压住搜索框
       try { this.applyNoticeLayout(); } catch (e) { /* ignore */ }
-      // 搜索条开着时窗口变窄：按钮组该不该让位要重新判
-      if (this._searchOpen) { try { this.fitProjSearchRow(); } catch (e) { /* ignore */ } }
+      // 搜索条开着时窗口变窄：按钮组该不该让位要重新判，候选框也跟着重新夹紧
+      if (this._searchOpen) {
+        try { this.fitProjSearchRow(); } catch (e) { /* ignore */ }
+        try { this.positionProjSuggest(); } catch (e) { /* ignore */ }
+      }
       // 工具条换行 / 窗口尺寸变化会挪动搜索框：选择界面开着时跟着重新对齐
       if (this._panelKind === 'picker' && this.panelEl && this.panelEl.parentNode) this.alignPickerPanel();
     };
@@ -4398,6 +4401,7 @@ class HymnProjection {
     if (!box) return;
     box.empty();
     box.style.display = '';
+    this.positionProjSuggest();
     try { box.scrollTop = 0; } catch (e) { /* ignore */ }
     const kws = (keywords && keywords.length) ? keywords : q.split(/\s+/).filter(Boolean);
     const head = box.createDiv({ cls: 'hymns-proj-suggest-head' });
@@ -4472,6 +4476,7 @@ class HymnProjection {
     if (cur !== this._projLastQuery) return false;   // 词已改，等正常输入搜索，不弹旧结果
     const wasHidden = box.style.display === 'none';
     box.style.display = '';
+    this.positionProjSuggest();
     // 只在「收起 → 重新弹出」这一步恢复位置并标出上次选中；
     // 已经开着时再点输入框，不重置用户刚滚动 / 刚用 ↑↓ 选中的位置。
     if (wasHidden) {
@@ -4716,6 +4721,40 @@ class HymnProjection {
     const actW = px(this.actionsEl);
     const need = px(this.modeWrap) + (clockOn ? px(this.clockEl) : 0) + actW + minSearch + gap * 3;
     el.classList.toggle('is-search-narrow', actW > 0 && need > width);
+    try { this.positionProjSuggest(); } catch (e) { /* ignore */ }
+  }
+
+  /* 候选框定位：以搜索框（searchWrap）为基准做水平夹紧，保证整块留在屏幕内。
+     窄屏下搜索框不一定贴左边（模式按钮在同一行左侧），只靠 CSS 的 left:0 或 right:0
+     都可能把 360px 宽的候选框顶出屏幕；这里按视口扣掉左右安全区和 8px 边距后算最大宽度，
+     优先让候选框右缘对齐搜索框右缘，越界就往回推（左右各留边距）。 */
+  positionProjSuggest() {
+    const box = this.suggestEl, wrap = this.searchWrap;
+    if (!box || !wrap || !box.style || box.style.display === 'none') return;
+    try {
+      const d = this.docEl || document;
+      const win = this.win || (d && d.defaultView) || (typeof window !== 'undefined' ? window : null);
+      if (!win || typeof wrap.getBoundingClientRect !== 'function') return;
+      const vw = win.innerWidth || (d && d.documentElement && d.documentElement.clientWidth) || 0;
+      if (!(vw > 0)) return;
+      let safeL = 0, safeR = 0;
+      try {
+        const cs = win.getComputedStyle ? win.getComputedStyle(this.el || d.body) : null;
+        safeL = parseFloat(cs && cs.getPropertyValue('--hymns-safe-left')) || 0;
+        safeR = parseFloat(cs && cs.getPropertyValue('--hymns-safe-right')) || 0;
+      } catch (e) { /* ignore */ }
+      const margin = 8;
+      const minL = margin + safeL;
+      const maxR = vw - margin - safeR;
+      const width = Math.max(120, Math.min(360, maxR - minL));
+      const wr = wrap.getBoundingClientRect();
+      let leftVp = wr.right - width;              // 默认右缘对齐搜索框右缘
+      if (leftVp + width > maxR) leftVp = maxR - width;
+      if (leftVp < minL) leftVp = minL;
+      box.style.width = Math.round(width) + 'px';
+      box.style.left = Math.round(leftVp - wr.left) + 'px';
+      box.style.right = 'auto';
+    } catch (e) { /* ignore */ }
   }
 
   openProjSearch(opts) {
