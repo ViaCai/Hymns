@@ -3479,6 +3479,27 @@ function buildNoticeDoc() {
   ]);
 }
 
+/* PDF 页面渲染的 pdf.js 选项。
+   移动端 WebView 对 PDF 内嵌中文字体的 FontFace 支持不完整：汉字全是 □（数字/英文正常）。
+   改用 disableFontFace: true 让 pdf.js 按字形轮廓路径直接画；同时把 Obsidian 自带的
+   标准字体目录交给它，否则未内嵌的 Arial 等英文字体在路径模式下会缺字。桌面端保持原样。 */
+function makeHymnsPdfDocOptions(app, buf) {
+  const opts = { data: new Uint8Array(buf), isEvalSupported: false };
+  try {
+    if (app && app.isMobile) {
+      opts.disableFontFace = true;
+      let base = '';
+      try {
+        if (typeof document !== 'undefined' && document && document.baseURI &&
+            !/^about:blank/i.test(document.baseURI)) base = document.baseURI;
+      } catch (e) { /* ignore */ }
+      if (!base) base = 'app://obsidian.md/index.html';
+      try { opts.standardFontDataUrl = new URL('/lib/pdfjs/standard_fonts/', base).href; } catch (e) { /* ignore */ }
+    }
+  } catch (e) { /* ignore */ }
+  return opts;
+}
+
 class HymnProjection {
   constructor(app, plugin, hymn, doc, view, startFs = false) {
     this.app = app;
@@ -3830,6 +3851,9 @@ class HymnProjection {
     this.blankFullEl = el.createDiv({ cls: 'hymns-proj-blank-full is-hidden' });
     this.bindBlankCover(this.blankFullEl);
     d.body.appendChild(el);
+    // 移动端：投影要真正铺满屏幕，先把 Obsidian 的原生顶/底栏、状态栏和展开的侧栏藏起来
+    // （它们是主 WebView 之上的独立层，投影 z-index 再高也盖不到）。
+    this.hideHostChrome();
     // 安卓状态栏兜底必须在挂载后调用（要读宿主的 computed 变量）
     applyHymnsSafeAreaFallback(el, '--hymns-android-inset-top');
     // 挂载后立刻定一次控件密度：手机横屏直接以紧凑顶栏开场，空白首页也不用等第一次适配
@@ -3936,7 +3960,7 @@ class HymnProjection {
 
     this.showTip('正在打开投影…');
     try {
-      const doc = await lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+      const doc = await lib.getDocument(makeHymnsPdfDocOptions(this.app, buf)).promise;
       if (this._closed) { try { doc.destroy(); } catch (e) { /* ignore */ } return; }
       this.pdfDoc = doc;
       this.total = Math.max(1, Number(doc.numPages) || 1);
@@ -7160,6 +7184,98 @@ class HymnProjection {
     }
   }
 
+  /* 移动端投影时隐藏宿主原生界面：状态栏 + Obsidian 顶/底原生栏（含标签页按钮、各种浮动开关）
+     和展开的侧栏。它们由原生层绘制，不在主文档里，投影的固定定位盖不住，必须让宿主自己收起。
+     记下投影前侧栏是否展开；关闭投影时恢复。 */
+  hideHostChrome() {
+    this._chromeHidden = null;
+    if (!this.app || !this.app.isMobile) return;
+    const st = { nav: null, leftOpen: false, rightOpen: false };
+    try {
+      const ws = this.app.workspace;
+      const l = ws && ws.leftSplit;
+      const r = ws && ws.rightSplit;
+      if (l && typeof l.collapse === 'function' && !l.collapsed) {
+        st.leftOpen = true;
+        try { l.collapse(); } catch (e) { /* ignore */ }
+      }
+      if (r && typeof r.collapse === 'function' && !r.collapsed) {
+        st.rightOpen = true;
+        try { r.collapse(); } catch (e) { /* ignore */ }
+      }
+    } catch (e) { /* ignore */ }
+    try {
+      const d = this.docEl || document;
+      const body = d && d.body;
+      const mb = this.app.mobileNavbar;
+      const alreadyHidden = !!(body && body.classList && body.classList.contains('is-hidden-nav'));
+      const nav = st.nav = { alreadyHidden, viaApi: false, addedClass: false };
+      if (!alreadyHidden) {
+        if (mb && typeof mb.hideNavigation === 'function') {
+          try {
+            mb.hideNavigation();
+            // 某些设备（平板 / 折叠屏展开）hideNavigation 不会加 class：按实际结果显示判定
+            nav.viaApi = !!(body && body.classList && body.classList.contains('is-hidden-nav'));
+          } catch (e) { /* ignore */ }
+        }
+        if (!nav.viaApi && body && body.classList) {
+          try { body.classList.add('is-hidden-nav'); nav.addedClass = true; } catch (e) { /* ignore */ }
+        }
+      }
+    } catch (e) { /* ignore */ }
+    this._chromeHidden = st;
+  }
+
+  /* 关闭投影后把宿主原生界面恢复原样（侧栏投影前开着的话重新展开）。
+     若此刻还有别的投影层（切到了经文投影），先保持隐藏并盯着，等最后一个投影层消失再恢复。 */
+  restoreHostChrome() {
+    const st = this._chromeHidden;
+    if (!st) return;
+    this._chromeHidden = null;
+    if (!this.app || !this.app.isMobile) return;
+    const d = this.docEl || document;
+    let other = false;
+    try {
+      other = !!(d && typeof d.querySelector === 'function' &&
+        d.querySelector('.hymns-proj, ' + BIBLE_PROJECTION_SELECTOR));
+    } catch (e) { /* ignore */ }
+    if (!other) { this.applyHostChromeRestore(st); return; }
+    const timer = setInterval(() => {
+      let still = false;
+      try {
+        still = !!(d && typeof d.querySelector === 'function' &&
+          d.querySelector('.hymns-proj, ' + BIBLE_PROJECTION_SELECTOR));
+      } catch (e) { /* ignore */ }
+      if (still) return;
+      clearInterval(timer);
+      this.applyHostChromeRestore(st);
+    }, 400);
+  }
+
+  applyHostChromeRestore(st) {
+    if (!st || !this.app) return;
+    const d = this.docEl || document;
+    try {
+      const nav = st.nav;
+      if (nav && !nav.alreadyHidden) {
+        const mb = this.app.mobileNavbar;
+        if (nav.viaApi && mb && typeof mb.restoreNavigation === 'function') {
+          try { mb.restoreNavigation(false); } catch (e) { /* ignore */ }
+          try { if (d && d.body && d.body.classList) d.body.classList.remove('is-hidden-nav'); } catch (e) { /* ignore */ }
+        } else {
+          try { if (d && d.body && d.body.classList) d.body.classList.remove('is-hidden-nav'); } catch (e) { /* ignore */ }
+        }
+      }
+    } catch (e) { /* ignore */ }
+    try {
+      const ws = this.app.workspace;
+      if (ws) {
+        if (st.leftOpen && ws.leftSplit && typeof ws.leftSplit.expand === 'function') ws.leftSplit.expand();
+        if (st.rightOpen && ws.rightSplit && typeof ws.rightSplit.expand === 'function') ws.rightSplit.expand();
+      }
+    } catch (e) { /* ignore */ }
+  }
+
   close() {
     if (this._closed) return;
     this._closed = true;
@@ -7246,6 +7362,7 @@ class HymnProjection {
       }
     }
     this.el = null;
+    this.restoreHostChrome();
     try { d.removeEventListener('keydown', this._onKeyDown, true); } catch (e) { /* ignore */ }
     try { d.removeEventListener('keyup', this._onKeyUp, true); } catch (e) { /* ignore */ }
     try { d.removeEventListener('focusin', this._onFocusIn, true); } catch (e) { /* ignore */ }
@@ -9545,7 +9662,7 @@ class HymnsView extends ItemView {
 
     let doc = null;
     try {
-      doc = await lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+      doc = await lib.getDocument(makeHymnsPdfDocOptions(this.app, buf)).promise;
       if (stale()) { try { doc.destroy(); } catch (e2) { /* ignore */ } return; }
       this._pdfDoc = doc;
       body.empty();
@@ -11914,7 +12031,7 @@ class HymnsPlugin extends Plugin {
     try {
       lib = await this.ensurePdfLib();
       buf = await this.app.vault.adapter.readBinary(loc.path);
-      doc = await lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+      doc = await lib.getDocument(makeHymnsPdfDocOptions(this.app, buf)).promise;
       const end = Math.max(loc.start, Math.min(loc.end, Number(doc.numPages) || loc.start));
       const images = [];
       for (let p = loc.start; p <= end; p++) {
