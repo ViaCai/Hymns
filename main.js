@@ -7417,7 +7417,9 @@ class HymnProjection {
       if (nav && !nav.alreadyHidden) {
         const mb = this.app.mobileNavbar;
         if (nav.viaApi && mb && typeof mb.restoreNavigation === 'function') {
-          try { mb.restoreNavigation(false); } catch (e) { /* ignore */ }
+          // 必须用 Obsidian 自己常用的默认调用（淡入）。传 false 会走「无动画」分支，
+          // 这条分支在 iOS 手机上 Obsidian 自身从不调用，实测会触发原生层闪退。
+          try { mb.restoreNavigation(); } catch (e) { /* ignore */ }
         }
         try {
           if (body && body.classList && body.classList.contains('is-hidden-nav')) body.classList.remove('is-hidden-nav');
