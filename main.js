@@ -9002,9 +9002,10 @@ class HymnsView extends ItemView {
   showCopyMenu(h, evt, ctx) {
     const nav = this.projectionNavContext(h, ctx);
     let spec = this.copyMenuSpec(h, nav);
-    // iOS 原生界面：菜单放不下、改为向上弹出时，系统会把条目倒着排（第一项最靠近按钮）。
-    // 这里先按预估高度判断方向，若会向上弹就把添加顺序倒过来，最终画面顺序仍与桌面一致。
-    if (this.shouldReverseCopyMenuForIos(spec, evt)) spec = spec.slice().reverse();
+    // 移动端原生界面的菜单是「以按钮为起点向外排」：按钮下方放不下、菜单翻到按钮上方时，
+    // 系统会把条目倒着排（第一项离按钮最近）。先判断这一次会不会向上翻；会翻就先反序
+    // 添加，系统再倒一次，画面上的先后顺序在任何位置、横竖屏都和桌面一致。
+    if (this.willNativeMenuOpenUpward(spec, evt)) spec = spec.slice().reverse();
     const menu = new Menu();
     for (const it of spec) {
       if (it.sep) { menu.addSeparator(); continue; }
@@ -9017,35 +9018,52 @@ class HymnsView extends ItemView {
     menu.showAtPosition({ x: evt.clientX, y: evt.clientY });
   }
 
-  /* 是否处于「iPhone + 原生界面」的原生菜单环境 */
-  isIosNativeMenu() {
+  /* 这次 new Menu() 在移动端是否交给「原生界面」绘制（Android / iOS 同一套判定）。
+     原生界面关闭时 Obsidian 用 DOM 菜单，顺序本来就固定，不需要补偿。 */
+  copyMenuUsesNativeChrome() {
     try {
-      if (typeof Platform === 'undefined' || !Platform) return false;
-      if (!Platform.isIos || Platform.isPhone !== true) return false;
+      if (typeof Platform === 'undefined' || !Platform || !Platform.isMobileApp) return false;
+      // 与 Obsidian 内部一致：开启移动端原生界面时 Menu.useNativeMenu 为 true
+      if (Menu.useNativeMenu !== true) return false;
       const nc = this.app && this.app.nativeChrome;
       if (nc && typeof nc.isShown === 'function') return !!nc.isShown();
-      const vault = this.app && this.app.vault;
-      if (vault && typeof vault.getConfig === 'function') return vault.getConfig('mobileNativeInterface') !== false;
-      return false;
+      const host = this.containerEl || null;
+      const doc = (host && host.ownerDocument) || document;
+      return !!(doc && doc.body && doc.body.classList.contains('has-native-chrome'));
     } catch (e) { /* ignore */ }
     return false;
   }
 
-  /* iOS 原生菜单向上弹出时会倒排条目：预估下方放不下就返回 true，由调用方反序添加。
-     按 iPhone 实机截图估算：每项约 40pt、分隔约 14pt、上下留白约 16pt。 */
-  shouldReverseCopyMenuForIos(spec, evt) {
+  /* 原生菜单这次是否向上（按钮下方放不下）弹出：是则调用方先反序添加。
+     实测 iPhone 原生菜单：每项约 40pt、分隔约 14pt、上下留白约 16pt。
+     可用空间不够时系统会选空间更大的一侧，所以只有在「下方不够且上方比下方大」时才算向上。 */
+  willNativeMenuOpenUpward(spec, evt) {
     if (!this.app || !this.app.isMobile) return false;
-    if (!this.isIosNativeMenu()) return false;
+    if (!this.copyMenuUsesNativeChrome()) return false;
     try {
       const host = this.containerEl || null;
       const doc = (host && host.ownerDocument) || document;
       const win = (doc && doc.defaultView) || window;
-      const vh = (win && win.innerHeight) || 0;
+      const vh = (win && win.innerHeight) || (doc.documentElement && doc.documentElement.clientHeight) || 0;
       if (!vh) return false;
-      let est = 16;
-      for (const it of spec) est += it.sep ? 14 : 40;
+      let menuH = 16;
+      for (const it of spec) menuH += it.sep ? 14 : 40;
+      let safeTop = 0, safeBottom = 0;
+      try {
+        const cs = win.getComputedStyle ? win.getComputedStyle(doc.body) : null;
+        safeTop = parseFloat(cs && cs.getPropertyValue('--safe-area-inset-top')) || 0;
+        safeBottom = parseFloat(cs && cs.getPropertyValue('--safe-area-inset-bottom')) || 0;
+        const pt = parseFloat(cs && cs.paddingTop) || 0;
+        const pb = parseFloat(cs && cs.paddingBottom) || 0;
+        if (pt > safeTop) safeTop = pt;
+        if (pb > safeBottom) safeBottom = pb;
+      } catch (e) { /* ignore */ }
       const y = evt && typeof evt.clientY === 'number' ? evt.clientY : 0;
-      return vh - y < est + 12;
+      const below = vh - safeBottom - y - 8;
+      const above = y - safeTop - 8;
+      const usable = Math.max(0, vh - safeTop - safeBottom - 16);
+      const needed = Math.min(menuH, usable);
+      return below < needed && above > below;
     } catch (e) { /* ignore */ }
     return false;
   }
