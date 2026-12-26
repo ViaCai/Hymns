@@ -1754,3 +1754,13 @@ body.is-mobile .hymns-proj .hymns-proj-tools { -webkit-app-region: no-drag; }
 .hymns-qi-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .hymns-qi-page, .hymns-qi-sel { font-size: var(--font-ui-smaller); color: var(--text-muted); }
 .hymns-qi-sel { margin-left: auto; }
+
+/* 移动端诗歌投影打开期间：把宿主（Obsidian）自己的界面从同文档里也兜底藏起来。
+   原生顶/底栏由 is-hidden-nav 驱动；这里挡住 DOM 里可能残留的侧栏抽屉 / 抽屉遮罩 /
+   导航栏 / 状态栏——哪怕侧栏正卡在滑动动画中或处于固定停靠状态，也不会露在投影上面。
+   关闭投影时 JS 会移除 body.hymns-proj-on，宿主界面按原状态恢复。 */
+body.hymns-proj-on .workspace-drawer,
+body.hymns-proj-on .workspace-drawer-backdrop,
+body.hymns-proj-on .workspace-drawer-navbar-backdrop,
+body.hymns-proj-on .mobile-navbar,
+body.hymns-proj-on .status-bar { display: none !important; }

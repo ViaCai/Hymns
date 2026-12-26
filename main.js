@@ -3500,14 +3500,60 @@ function makeHymnsPdfDocOptions(app, buf) {
   return opts;
 }
 
+/* 投影期间暂时接管宿主移动端导航栏的「恢复」动作。
+   Obsidian 在触摸（mousedown）、切换叶子、展开侧栏时都会调 app.mobileNavbar.restoreNavigation()
+   把原生顶/底栏重新叫出来（并摘掉 is-hidden-nav）；投影开着时把它挡掉，关闭投影后原样还回去。
+   引用计数兼容「诗歌投影 ↔ 经文投影」交接时新旧两层短暂并存。 */
+function acquireHymnNavGuard(mb) {
+  if (!mb) return null;
+  const KEY = '__hymnsProjNavGuard';
+  let g = mb[KEY];
+  if (!g) {
+    g = {
+      depth: 0,
+      mb,
+      hadOwnRestore: Object.prototype.hasOwnProperty.call(mb, 'restoreNavigation'),
+      origRestore: mb.restoreNavigation,
+      origHide: mb.hideNavigation,
+      blocked: 0,
+    };
+    g.wrapper = function (...args) {
+      if (g.depth > 0) { g.blocked++; return; }
+      return g.origRestore.apply(this, args);
+    };
+    try {
+      mb[KEY] = g;
+      mb.restoreNavigation = g.wrapper;
+    } catch (e) { return null; }
+  }
+  g.depth++;
+  return g;
+}
+function releaseHymnNavGuard(g) {
+  if (!g || !g.mb) return;
+  g.depth = Math.max(0, g.depth - 1);
+  if (g.depth > 0) return;
+  const mb = g.mb;
+  try {
+    if (mb.restoreNavigation === g.wrapper) {
+      if (g.hadOwnRestore) mb.restoreNavigation = g.origRestore;
+      else delete mb.restoreNavigation;
+    }
+  } catch (e) { /* ignore */ }
+  try { delete mb.__hymnsProjNavGuard; } catch (e) { /* ignore */ }
+}
+
 class HymnProjection {
   constructor(app, plugin, hymn, doc, view, startFs = false) {
     this.app = app;
     this.plugin = plugin;
     this.hymn = hymn;
     this.view = view || null;                 // 复用侧边栏的音频元素，保证音量/状态一致
-    // 用发起投影的那个窗口的 document，兼容 Obsidian 的弹出窗口
-    this.docEl = doc || document;
+    // 用发起投影的那个窗口的 document，兼容 Obsidian 的弹出窗口；
+    // 但移动端原生界面会把侧边栏搬进独立子 WebView：在侧边栏里点歌时，
+    // 那个 document 只画得出侧边栏那一块，所以移动端一律挂到主窗口 document。
+    if (app && app.isMobile && typeof document !== 'undefined' && document && document.body) this.docEl = document;
+    else this.docEl = doc || document;
     this.win = this.docEl.defaultView || window;
     this.isDesktop = !!(typeof Platform !== 'undefined' && Platform && Platform.isDesktop) ||
       !!(this.app && this.app.isMobile === false);
@@ -7184,94 +7230,213 @@ class HymnProjection {
     }
   }
 
-  /* 移动端投影时隐藏宿主原生界面：状态栏 + Obsidian 顶/底原生栏（含标签页按钮、各种浮动开关）
-     和展开的侧栏。它们由原生层绘制，不在主文档里，投影的固定定位盖不住，必须让宿主自己收起。
-     记下投影前侧栏是否展开；关闭投影时恢复。 */
+  /* 移动端投影时隐藏宿主界面：原生顶/底栏（标签页按钮、各种浮动开关）、状态栏与展开的侧栏。
+     它们由原生层 / 独立子 WebView 绘制，投影 z-index 再高也盖不住，只能让宿主自己收起。
+     宿主一有人摸屏幕、切叶子、触发布局变化就会把顶/底栏或侧栏放回来，所以投影期间
+     要持续按住（拦截恢复 + 观察补回 + 定时复查），关闭投影时再按原状态恢复。 */
+  hostsMainDoc() {
+    if (this.app && this.app.isMobile && typeof document !== 'undefined' && document && document.body) return document;
+    return this.docEl || document;
+  }
+
+  /* 收起一侧抽屉侧栏（含被 pin 住 / 并排停靠的情况：先解除 pin 再收）。
+     record=true 时记下「投影前原本开没开 / 有没有被 pin」，供关闭投影时恢复；
+     投影期间被宿主重新打开而再次收起的，不改写原始记录。 */
+  hideHostDrawer(side, st, record) {
+    let d = null;
+    try {
+      const ws = this.app && this.app.workspace;
+      d = ws && (side === 'left' ? ws.leftSplit : ws.rightSplit);
+    } catch (e) { d = null; }
+    if (!d) return;
+    const pinned = !!d.isPinned;
+    const open = !d.collapsed;
+    if (!open && !pinned) return;
+    if (record && st && st.sides && !st.sides[side]) st.sides[side] = { open, pinned };
+    try { if (d.isPinned && typeof d.setPinned === 'function') d.setPinned(false, { force: true }); } catch (e) { /* ignore */ }
+    try { if (!d.collapsed && typeof d.collapse === 'function') d.collapse(); } catch (e) { /* ignore */ }
+    try { if (!d.collapsed && typeof d.closeAtOnce === 'function') d.closeAtOnce(); } catch (e) { /* ignore */ }
+    // 极端兜底：宿主仍认为侧栏开着（例如停靠状态没解除），直接摘掉打开标记并收起节点
+    try {
+      if (!d.collapsed) {
+        d.collapsed = true;
+        try { if (typeof d.onCollapse === 'function') d.onCollapse(); } catch (e2) { /* ignore */ }
+        try { if (typeof d.onClosed === 'function') d.onClosed(); } catch (e2) { /* ignore */ }
+      }
+    } catch (e) { /* ignore */ }
+  }
+
   hideHostChrome() {
     this._chromeHidden = null;
     if (!this.app || !this.app.isMobile) return;
-    const st = { nav: null, leftOpen: false, rightOpen: false };
+    const st = { nav: null, sides: {}, guard: null, observer: null, timer: null, reasserts: [], offRefs: [], handoffTimer: null };
+    for (const side of ['left', 'right']) {
+      try { this.hideHostDrawer(side, st, true); } catch (e) { /* ignore */ }
+    }
     try {
-      const ws = this.app.workspace;
-      const l = ws && ws.leftSplit;
-      const r = ws && ws.rightSplit;
-      if (l && typeof l.collapse === 'function' && !l.collapsed) {
-        st.leftOpen = true;
-        try { l.collapse(); } catch (e) { /* ignore */ }
-      }
-      if (r && typeof r.collapse === 'function' && !r.collapsed) {
-        st.rightOpen = true;
-        try { r.collapse(); } catch (e) { /* ignore */ }
-      }
-    } catch (e) { /* ignore */ }
-    try {
-      const d = this.docEl || document;
-      const body = d && d.body;
+      const doc = this.hostsMainDoc();
+      const body = doc && doc.body;
       const mb = this.app.mobileNavbar;
-      const alreadyHidden = !!(body && body.classList && body.classList.contains('is-hidden-nav'));
-      const nav = st.nav = { alreadyHidden, viaApi: false, addedClass: false };
-      if (!alreadyHidden) {
-        if (mb && typeof mb.hideNavigation === 'function') {
+      const guard = acquireHymnNavGuard(mb);
+      st.guard = guard;
+      if (body) {
+        const alreadyHidden = !!(body.classList && body.classList.contains('is-hidden-nav'));
+        const nav = st.nav = { alreadyHidden, viaApi: false };
+        if (!alreadyHidden) {
+          this.enforceNavHidden();
+          nav.viaApi = !!(body.classList && body.classList.contains('is-hidden-nav'));
+          if (!nav.viaApi && body.classList) {
+            try { body.classList.add('is-hidden-nav'); } catch (e) { /* ignore */ }
+          }
+        }
+        // 别处（不经 restoreNavigation 的代码）摘掉 is-hidden-nav 也立刻补回
+        if (guard && typeof MutationObserver !== 'undefined') {
           try {
-            mb.hideNavigation();
-            // 某些设备（平板 / 折叠屏展开）hideNavigation 不会加 class：按实际结果显示判定
-            nav.viaApi = !!(body && body.classList && body.classList.contains('is-hidden-nav'));
+            st.observer = new MutationObserver(() => {
+              if (this._chromeHidden !== st) return;
+              if (!body.classList || body.classList.contains('is-hidden-nav')) return;
+              try { if (guard.origHide) guard.origHide.call(mb); } catch (e) { /* ignore */ }
+              if (!body.classList.contains('is-hidden-nav')) {
+                try { body.classList.add('is-hidden-nav'); } catch (e) { /* ignore */ }
+              }
+            });
+            st.observer.observe(body, { attributes: true, attributeFilter: ['class'] });
           } catch (e) { /* ignore */ }
         }
-        if (!nav.viaApi && body && body.classList) {
-          try { body.classList.add('is-hidden-nav'); nav.addedClass = true; } catch (e) { /* ignore */ }
+      }
+    } catch (e) { /* ignore */ }
+    // 再给主文档 body 挂一个投影专用类：同文档里的 DOM 抽屉 / 状态栏 / 导航栏一起用 CSS 兜底藏掉
+    try {
+      const mdoc = this.hostsMainDoc();
+      if (mdoc && mdoc.body && mdoc.body.classList) mdoc.body.classList.add('hymns-proj-on');
+    } catch (e) { /* ignore */ }
+    this._chromeHidden = st;
+    const reassert = () => { try { this.enforceHostChrome(st); } catch (e) { /* ignore */ } };
+    try { st.timer = setInterval(reassert, 350); } catch (e) { /* ignore */ }
+    try {
+      const ws = this.app.workspace;
+      if (ws && typeof ws.on === 'function') {
+        st.offRefs.push(ws.on('layout-change', reassert));
+        st.offRefs.push(ws.on('active-leaf-change', reassert));
+      }
+    } catch (e) { /* ignore */ }
+    [80, 260, 700].forEach((ms) => { try { st.reasserts.push(setTimeout(reassert, ms)); } catch (e) { /* ignore */ } });
+  }
+
+  enforceNavHidden() {
+    const mb = this.app && this.app.mobileNavbar;
+    if (!mb) return;
+    try { if (typeof mb.hideNavigation === 'function') mb.hideNavigation(); } catch (e) { /* ignore */ }
+  }
+
+  enforceHostChrome(st) {
+    if (!st || this._chromeHidden !== st) return;
+    if (!this.app || !this.app.isMobile) return;
+    try {
+      const ws = this.app.workspace;
+      if (ws) {
+        for (const side of ['left', 'right']) {
+          const d = side === 'left' ? ws.leftSplit : ws.rightSplit;
+          if (d && (!d.collapsed || d.isPinned)) this.hideHostDrawer(side, st, false);
         }
       }
     } catch (e) { /* ignore */ }
-    this._chromeHidden = st;
+    try {
+      const doc = this.hostsMainDoc();
+      const body = doc && doc.body;
+      if (!body || !body.classList || body.classList.contains('is-hidden-nav')) return;
+      this.enforceNavHidden();
+      if (!body.classList.contains('is-hidden-nav')) {
+        try { body.classList.add('is-hidden-nav'); } catch (e) { /* ignore */ }
+      }
+    } catch (e) { /* ignore */ }
   }
 
-  /* 关闭投影后把宿主原生界面恢复原样（侧栏投影前开着的话重新展开）。
-     若此刻还有别的投影层（切到了经文投影），先保持隐藏并盯着，等最后一个投影层消失再恢复。 */
+  otherProjectionLayerExists() {
+    try {
+      const d = this.hostsMainDoc();
+      return !!(d && typeof d.querySelector === 'function' &&
+        d.querySelector('.hymns-proj, ' + BIBLE_PROJECTION_SELECTOR));
+    } catch (e) { return false; }
+  }
+
+  /* 关闭投影后把宿主界面恢复原样（侧栏投影前开着的话重新展开，被 pin 的重新 pin 回去）。
+     若此刻还有别的投影层（切到了经文投影），先继续按住，等最后一个投影层消失再恢复。 */
   restoreHostChrome() {
     const st = this._chromeHidden;
     if (!st) return;
-    this._chromeHidden = null;
-    if (!this.app || !this.app.isMobile) return;
-    const d = this.docEl || document;
-    let other = false;
-    try {
-      other = !!(d && typeof d.querySelector === 'function' &&
-        d.querySelector('.hymns-proj, ' + BIBLE_PROJECTION_SELECTOR));
-    } catch (e) { /* ignore */ }
-    if (!other) { this.applyHostChromeRestore(st); return; }
-    const timer = setInterval(() => {
-      let still = false;
+    if (!this.app || !this.app.isMobile) { this._chromeHidden = null; this.teardownHostChrome(st); return; }
+    if (this.otherProjectionLayerExists()) {
+      if (st.handoffTimer) return;
       try {
-        still = !!(d && typeof d.querySelector === 'function' &&
-          d.querySelector('.hymns-proj, ' + BIBLE_PROJECTION_SELECTOR));
+        st.handoffTimer = setInterval(() => {
+          if (this.otherProjectionLayerExists()) return;
+          try { clearInterval(st.handoffTimer); } catch (e) { /* ignore */ }
+          st.handoffTimer = null;
+          if (this._chromeHidden === st) this._chromeHidden = null;
+          this.teardownHostChrome(st);
+          this.applyHostChromeRestore(st);
+        }, 400);
       } catch (e) { /* ignore */ }
-      if (still) return;
-      clearInterval(timer);
-      this.applyHostChromeRestore(st);
-    }, 400);
+      return;
+    }
+    this._chromeHidden = null;
+    this.teardownHostChrome(st);
+    this.applyHostChromeRestore(st);
+  }
+
+  teardownHostChrome(st) {
+    if (!st) return;
+    if (st.timer) { try { clearInterval(st.timer); } catch (e) { /* ignore */ } st.timer = null; }
+    if (st.reasserts && st.reasserts.length) {
+      for (const id of st.reasserts) { try { clearTimeout(id); } catch (e) { /* ignore */ } }
+      st.reasserts = [];
+    }
+    if (st.observer) { try { st.observer.disconnect(); } catch (e) { /* ignore */ } st.observer = null; }
+    try {
+      const ws = this.app && this.app.workspace;
+      if (ws && typeof ws.offref === 'function' && st.offRefs && st.offRefs.length) {
+        for (const ref of st.offRefs) { try { ws.offref(ref); } catch (e) { /* ignore */ } }
+      }
+    } catch (e) { /* ignore */ }
+    st.offRefs = [];
+    try {
+      const mdoc = this.hostsMainDoc();
+      if (mdoc && mdoc.body && mdoc.body.classList) mdoc.body.classList.remove('hymns-proj-on');
+    } catch (e) { /* ignore */ }
+    try { if (st.guard) releaseHymnNavGuard(st.guard); } catch (e) { /* ignore */ }
+    st.guard = null;
   }
 
   applyHostChromeRestore(st) {
     if (!st || !this.app) return;
-    const d = this.docEl || document;
+    const doc = this.hostsMainDoc();
+    const body = doc && doc.body;
     try {
       const nav = st.nav;
       if (nav && !nav.alreadyHidden) {
         const mb = this.app.mobileNavbar;
         if (nav.viaApi && mb && typeof mb.restoreNavigation === 'function') {
           try { mb.restoreNavigation(false); } catch (e) { /* ignore */ }
-          try { if (d && d.body && d.body.classList) d.body.classList.remove('is-hidden-nav'); } catch (e) { /* ignore */ }
-        } else {
-          try { if (d && d.body && d.body.classList) d.body.classList.remove('is-hidden-nav'); } catch (e) { /* ignore */ }
         }
+        try {
+          if (body && body.classList && body.classList.contains('is-hidden-nav')) body.classList.remove('is-hidden-nav');
+        } catch (e) { /* ignore */ }
       }
     } catch (e) { /* ignore */ }
     try {
-      const ws = this.app.workspace;
-      if (ws) {
-        if (st.leftOpen && ws.leftSplit && typeof ws.leftSplit.expand === 'function') ws.leftSplit.expand();
-        if (st.rightOpen && ws.rightSplit && typeof ws.rightSplit.expand === 'function') ws.rightSplit.expand();
+      const ws = this.app && this.app.workspace;
+      if (ws && st.sides) {
+        for (const side of ['left', 'right']) {
+          const info = st.sides[side];
+          if (!info) continue;
+          const d = side === 'left' ? ws.leftSplit : ws.rightSplit;
+          if (!d) continue;
+          try {
+            if (info.pinned && typeof d.setPinned === 'function') d.setPinned(true, { force: true });
+            else if (info.open && typeof d.expand === 'function') d.expand();
+          } catch (e) { /* ignore */ }
+        }
       }
     } catch (e) { /* ignore */ }
   }
