@@ -3620,7 +3620,7 @@ class HymnProjection {
     el.setAttribute('role', 'dialog');
     el.setAttribute('aria-label', '诗歌投影');
     // 让 Obsidian 的原生界面识别这是一层整屏覆盖层（nativeChrome 会据此隐藏原生顶底栏与侧栏）
-    if (this.app && this.app.isMobile) { try { el.dataset.coversNativeChrome = '1'; } catch (e) { /* ignore */ } }
+    if (this.app && this.app.isMobile) { try { el.dataset.coversNativeChrome = 'true'; } catch (e) { /* ignore */ } }
     this.el = el;
 
     this.stageEl = el.createDiv({ cls: 'hymns-proj-stage' });
@@ -7199,23 +7199,18 @@ class HymnProjection {
     }
   }
 
-  /* 移动端投影覆盖 Obsidian 原生界面：
-     1) 给主文档 body 挂 hymns-proj-on（DOM 兜底：非原生界面时隐藏侧栏抽屉 / 导航栏 / 状态栏）；
-     2) 给投影根元素打上 Obsidian 原生界面认的 data-covers-native-chrome 标记。
-        宿主自己的 nativeChrome 看到整屏覆盖层后，会自己隐藏原生顶底栏、隐藏状态栏并收起展开的原生侧栏；
-        关闭投影（元素从 body 移除）后宿主会自己恢复，不需要我们直接调原生/内部 API。
+  /* 移动端投影覆盖 Obsidian 原生界面（新版移动端默认「原生界面」）：
+     1) 投影根元素（body 直接子元素）带 Obsidian 原生界面认的 data-covers-native-chrome 标记，
+        与宿主自己的幻灯片 / 灯箱用法一致：nativeChrome 看到整屏覆盖层后，会自己隐藏原生顶/底栏、
+        状态栏并收起展开的原生侧栏；元素从 body 移除后宿主自己恢复。
+     2) 给主文档 body 挂 hymns-proj-on，仅作关闭原生界面（旧版 DOM 界面）时的 CSS 隐藏兜底。
+     nativeChrome 自己对 body 的 class 与子节点挂了 MutationObserver，状态变更会自动重报，
+     这里不需要（也不去）调 nativeChrome.requestPost 这类内部方法。
      注意：不要直接调用 mobileNavbar.hideNavigation/restoreNavigation，也不要手动 pin/收起/展开侧栏；
      那些会直接给 iOS 原生窗口发消息，实测会触发 Obsidian 原生层闪退。 */
   hostsMainDoc() {
     if (this.app && this.app.isMobile && typeof document !== 'undefined' && document && document.body) return document;
     return this.docEl || document;
-  }
-
-  requestHostChromeSync() {
-    try {
-      const nc = this.app && this.app.nativeChrome;
-      if (nc && typeof nc.requestPost === 'function') nc.requestPost();
-    } catch (e) { /* ignore */ }
   }
 
   hideHostChrome() {
@@ -7227,10 +7222,9 @@ class HymnProjection {
       if (body && body.classList) body.classList.add('hymns-proj-on');
     } catch (e) { /* ignore */ }
     try {
-      if (this.el && this.el.dataset) this.el.dataset.coversNativeChrome = '1';
+      if (this.el && this.el.dataset) this.el.dataset.coversNativeChrome = 'true';
     } catch (e) { /* ignore */ }
     this._chromeHidden = { on: true };
-    this.requestHostChromeSync();
   }
 
   restoreHostChrome() {
@@ -7246,9 +7240,8 @@ class HymnProjection {
     try {
       const d = this.hostsMainDoc();
       const other = d && typeof d.querySelector === 'function' ? d.querySelector(BIBLE_PROJECTION_SELECTOR) : null;
-      if (other && other.dataset && !other.dataset.coversNativeChrome) other.dataset.coversNativeChrome = '1';
+      if (other && other.dataset && !other.dataset.coversNativeChrome) other.dataset.coversNativeChrome = 'true';
     } catch (e) { /* ignore */ }
-    this.requestHostChromeSync();
   }
 
   close() {
