@@ -5,6 +5,11 @@
   height: 100%;
   font-size: var(--font-ui-small);
 }
+/* 移动端搜索框唤起输入法时，宿主 .app-container 会按 calc(100vh - --keyboard-height)
+   扣高；若 WebView 的 100vh 已随输入法收缩，就会双重扣减把面板压成几乎 0 高，
+   表现为搜索框打字时画面空白或控件重叠。用 visualViewport 的实测可见高度
+   顶住宿主容器，保证搜索框、结果列表与播放栏都在键盘上方完整排开。 */
+body.hymns-kb-open .app-container { max-height: var(--hymns-vv-height, 100vh) !important; }
 
 /* 列表容器 / 查看容器 都占满剩余空间并可滚动 */
 .hymns-listwrap,
@@ -626,7 +631,7 @@ button.hymns-icon-btn.hymns-link-btn.is-on,
 button.hymns-icon-btn.hymns-link-btn.is-on:hover {
   color: var(--interactive-accent);
 }
-.hymns-player audio { width: 100%; margin-top: 6px; height: 32px; }
+.hymns-player audio { display: block; width: 100%; margin-top: 6px; height: 32px; }
 .hymns-current-pl { background: var(--background-modifier-active); border-radius: var(--radius-s); }
 .hymns-current-pl .hymns-pl-name { font-weight: 600; }
 
@@ -891,28 +896,16 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
 }
 .hymns-proj.is-fullscreen .hymns-proj-tools { top: 8px; }
 
-/* 投影内搜索：默认收起成一颗放大镜（只有一个按钮宽），点开才占输入条宽度。
-   展开时：输入框 + 清空按钮 + 候选浮层；收起时这些全部 display:none（JS 控制）。
-   flex-basis = min-width = 170px 只在展开时生效：换行判断按「搜索框还能不能用」来算，
-   所以 190px 的行不会硬换行，170px 都保不住时才整体换两行。
+/* 投影内搜索：搜索框直接显示（输入框 + 清空按钮 + 候选浮层），不再折叠成放大镜。
+   flex-basis = min-width = 170px：够宽时与模式按钮、右侧按钮组同排；
+   窄屏放不下时整排按钮自然换到第二行，所有按钮都保留可用。
    max-width 限住宽度，margin-left:auto 把剩余空白全推到搜索框左侧，
    于是搜索框与右侧按钮组紧挨着（≤640px 窄屏在下面回退成靠左）。 */
 .hymns-proj .hymns-proj-search-wrap {
   position: relative;
-  flex: 0 0 auto; min-width: 0; max-width: none;
+  flex: 1 1 170px; min-width: 170px; max-width: 420px;
   margin-left: auto;
   display: flex; align-items: center;
-}
-.hymns-proj .hymns-proj-search-wrap.is-open {
-  flex: 1 1 170px; min-width: 170px; max-width: 420px;
-}
-/* 搜索展开时顶栏固定一行（JS 加 .is-search-open），绝不把右侧按钮挤到第二行：
-   放得下就与按钮同排；放不下时 JS 再加 .is-search-narrow，临时藏起按钮组，
-   输入框独占剩余宽度。收起 / 选完诗歌后两个类都会被摘掉。 */
-.hymns-proj.is-search-open .hymns-proj-tools { flex-wrap: nowrap; }
-.hymns-proj.is-search-open.is-search-narrow .hymns-proj-actions { display: none; }
-.hymns-proj.is-search-open.is-search-narrow .hymns-proj-search-wrap.is-open {
-  flex: 1 1 auto; min-width: 0; max-width: none;
 }
 /* 整排按钮：紧跟搜索框。不能再给一份 auto 空白，否则两份 auto 会平分剩余空间，
    搜索框和按钮之间又被拉开（换行后仍由窄屏规则靠右）。 */
@@ -1096,10 +1089,9 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
   .hymns-proj .hymns-proj-pb-title { max-width: 40%; }
   .hymns-proj button.hymns-proj-nav { width: 44px; height: 120px; background: rgba(255, 255, 255, .05); }
   .hymns-proj .hymns-proj-nav-label { font-size: 10px; letter-spacing: 0; }
-  /* 窄屏：收起态放大镜跟按钮组一起靠右（不再单独飘在中间）；
-     展开时占用左侧宽度，按钮组整体换行靠右；候选浮层改回向右展开，免得左溢出。 */
-  .hymns-proj .hymns-proj-search-wrap { margin-left: auto; }
-  .hymns-proj .hymns-proj-search-wrap.is-open { margin-left: 0; flex-basis: 150px; min-width: 150px; }
+  /* 窄屏：搜索框紧跟模式按钮靠左，整排按钮换到第二行靠左；
+     候选浮层改回向右展开，免得左溢出。 */
+  .hymns-proj .hymns-proj-search-wrap { margin-left: 0; flex-basis: 150px; min-width: 150px; }
   .hymns-proj .hymns-proj-actions { margin-left: 0; }
   .hymns-proj .hymns-proj-suggest { left: auto; right: 0; width: min(360px, calc(100vw - 16px)); max-height: min(340px, 52vh); }
 }
@@ -1113,7 +1105,7 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
   .hymns-proj input.hymns-proj-search { height: 34px; }
   /* 模式按钮与搜索框必须留在同一行：把两者压到最小，让整排操作按钮先换行 */
   .hymns-proj button.hymns-proj-mode-btn { height: 28px; padding: 0 8px; font-size: 12px; }
-  .hymns-proj .hymns-proj-search-wrap.is-open { flex-basis: 120px; min-width: 120px; }
+  .hymns-proj .hymns-proj-search-wrap { flex-basis: 120px; min-width: 120px; }
 }
 
 /* ============ 紧凑模式：矮窗口 / 手机横屏（JS 按投影高度 ≤ 600px 加 .is-compact） ============
@@ -1131,7 +1123,7 @@ button.hymns-icon-btn.hymns-pl-del:hover { color: var(--text-error); background:
 .hymns-proj.is-compact button.hymns-proj-mode-btn::after { font-size: 9px; }
 .hymns-proj.is-compact .hymns-proj-clock { margin: 0 2px 0 4px; }
 .hymns-proj.is-compact input.hymns-proj-search { height: 30px; font-size: 12px; padding: 0 28px 0 10px; }
-.hymns-proj.is-compact .hymns-proj-search-wrap.is-open { flex-basis: 120px; min-width: 100px; max-width: 220px; }
+.hymns-proj.is-compact .hymns-proj-search-wrap { flex-basis: 120px; min-width: 100px; max-width: 220px; }
 .hymns-proj.is-compact .hymns-proj-suggest { top: calc(100% + 4px); max-height: min(300px, 46vh); }
 .hymns-proj.is-compact .hymns-proj-bar {
   height: 30px; gap: 8px; font-size: 12px;
